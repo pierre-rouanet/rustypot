@@ -106,7 +106,7 @@ impl Bus {
     /// `name` at the same address and size. Groups come in the order their first id is
     /// asked, and keep the order of their ids.
     fn groups(&self, ids: &[u8], name: &str) -> Result<Vec<Group>> {
-        let mut groups: Vec<((u8, u8, u8), Group)> = Vec::new();
+        let mut groups: Vec<((u8, u16, u8), Group)> = Vec::new();
         for (position, &id) in ids.iter().enumerate() {
             let definition = self.definition(id)?;
             let reg = definition
@@ -199,19 +199,19 @@ impl Bus {
                 })
                 .collect::<std::result::Result<_, _>>()?;
             let start = registers[0].addr;
-            let mut end = u16::from(start);
+            let mut end = start;
             for register in &registers {
-                if u16::from(register.addr) != end || register.size == 0 {
+                if register.addr != end || register.size == 0 {
                     return Err(RegisterError::Layout(register.name.to_string()).into());
                 }
                 register.integer_width()?;
                 end += u16::from(register.size);
             }
-            let length = u8::try_from(end - u16::from(start))
+            let length = u8::try_from(end - start)
                 .map_err(|_| RegisterError::Layout(names[0].to_string()))?;
             layouts.push((definition, registers, start, length));
         }
-        let mut groups: Vec<((u8, u8, u8), Vec<usize>)> = Vec::new();
+        let mut groups: Vec<((u8, u16, u8), Vec<usize>)> = Vec::new();
         for (index, (definition, _, start, length)) in layouts.iter().enumerate() {
             let key = (definition.protocol, *start, *length);
             match groups.iter_mut().find(|(existing, _)| *existing == key) {
@@ -250,7 +250,7 @@ impl Bus {
     pub fn sync_read_raw_with_error(
         &mut self,
         ids: &[u8],
-        addr: u8,
+        addr: u16,
         length: u8,
     ) -> Result<Vec<(Vec<u8>, StatusError)>> {
         let mut groups: Vec<Group> = Vec::new();
@@ -724,7 +724,7 @@ mod python {
             &self,
             py: Python,
             ids: Vec<u8>,
-            addr: u8,
+            addr: u16,
             length: u8,
             retries: u32,
         ) -> PyResult<Vec<(Vec<u8>, u8)>> {

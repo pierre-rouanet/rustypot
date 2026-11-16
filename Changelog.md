@@ -18,6 +18,11 @@
   per-register functions and a controller generic over its link. Broadcast ping,
   scanning and `Bus` are not in it yet.
 - `examples/embassy-rp2040`: XL330 motors driven from a Raspberry Pi Pico, built in CI.
+- **Breaking:** register addresses are `u16` everywhere (`RegisterInfo::addr`, the
+  handlers, the controllers' `*_raw_data`), so protocol v2 reaches the whole control table
+  (the XL330's indirect blocks above 255, for instance). Protocol v1 refuses an address
+  above 255 with the new `CommunicationErrorKind::AddressOutOfRange` before sending
+  anything.
 - A status packet from another motor than the one asked says so on both protocols:
   `Incorrect id (11 instead of 10)`, the motor that answered, then the one asked. Protocol
   v1 reported a bare `Parsing error`, and protocol v2 gave the two ids the other way
