@@ -6,6 +6,18 @@
   functions and `ServoDefinition` take `&mut (impl Transport + ?Sized)`; controllers gain
   `with_transport` and `Bus` gains `from_transport`, both taking a
   `Box<dyn Transport + Send>`.
+- `no_std`: a new default `std` feature holds the blocking API (serial ports,
+  controllers, `Bus`, scanning). Without it the crate needs only `core` and `alloc`.
+  `signal-hook` and `env_logger` became dev-dependencies, and the unused `num_enum` and
+  `proc-macro2` were dropped. The blocking `DynamixelProtocolHandler` is exported only
+  with `std`.
+- Async API (feature `async`, with or without `std`): `rustypot::asynch` has the
+  `AsyncTransport` trait, `EmbeddedIoTransport` (any `embedded-io-async` serial port and
+  `embedded-hal-async` delay, e.g. an embassy UART) and an async
+  `DynamixelProtocolHandler`; each servo module has an `asynch` module with async
+  per-register functions and a controller generic over its link. Broadcast ping,
+  scanning and `Bus` are not in it yet.
+- `examples/embassy-rp2040`: XL330 motors driven from a Raspberry Pi Pico, built in CI.
 - A status packet from another motor than the one asked says so on both protocols:
   `Incorrect id (11 instead of 10)`, the motor that answered, then the one asked. Protocol
   v1 reported a bare `Parsing error`, and protocol v2 gave the two ids the other way
