@@ -25,6 +25,18 @@
   of the async controllers; `broadcast_ping` on the async handler. `AsyncTransport` gains
   `timeout`, `set_timeout` and `listen` (the window of a broadcast ping, exact on
   `EmbeddedIoTransport`).
+- New crate **`rustypot-core`** (`no_std`, no `alloc`, no dependencies): Protocol 1.0/2.0
+  packet encoding and decoding into caller buffers, a byte-at-a-time `v2::Decoder`, Fast
+  Sync Read on both sides, and `device`: the device side of Protocol 2.0 (answer Ping,
+  Read, Write, Sync Write, (Fast) Sync Read with the wait for its turn, Reboot, Factory
+  Reset) from a control table, about 3 KB of flash on a Cortex-M0+. rustypot builds and
+  parses every packet through it; the two were checked byte-identical over generated
+  inputs before the old code was removed.
+- The blocking and the async API now run the same exchange code (the blocking one drives
+  it over its serial port), instead of two copies. The blocking one still reports a
+  timeout and any other port error as an `io::Error`.
+- A Sync Write whose ids and values do not pair up is refused, where it was truncated, or
+  panicked on an empty list.
 - Async: `HalfDuplex` drives the direction pin of a half-duplex buffer (any
   `embedded-hal` `OutputPin`) around each write, and with `with_tx_busy` keeps it until
   the UART is done sending.

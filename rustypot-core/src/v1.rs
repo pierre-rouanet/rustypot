@@ -30,6 +30,9 @@ pub mod instruction {
     pub const ACTION: u8 = 0x05;
     pub const FACTORY_RESET: u8 = 0x06;
     pub const REBOOT: u8 = 0x08;
+    /// Feetech's RESET: zero the turn count kept past the encoder's zero. Dynamixel v1
+    /// servos do not have it.
+    pub const RESET_TURN_COUNT: u8 = 0x0A;
     pub const SYNC_READ: u8 = 0x82;
     pub const SYNC_WRITE: u8 = 0x83;
     pub const BULK_READ: u8 = 0x92;
@@ -107,6 +110,11 @@ pub fn reboot(buf: &mut [u8], id: u8) -> Result<usize, Error> {
 /// A Factory Reset of `id`.
 pub fn factory_reset(buf: &mut [u8], id: u8) -> Result<usize, Error> {
     Writer::new(buf, id, instruction::FACTORY_RESET)?.finish()
+}
+
+/// A Feetech RESET of `id`, which zeroes its turn count.
+pub fn reset_turn_count(buf: &mut [u8], id: u8) -> Result<usize, Error> {
+    Writer::new(buf, id, instruction::RESET_TURN_COUNT)?.finish()
 }
 
 /// A Read of `length` bytes from `addr` of `id`.
@@ -225,6 +233,8 @@ mod tests {
     fn instructions_are_encoded_as_rustypot_sends_them() {
         let (b, n) = encode(|b| ping(b, 1));
         assert_eq!(b[..n], [0xFF, 0xFF, 0x01, 0x02, 0x01, 0xFB]);
+        let (b, n) = encode(|b| reset_turn_count(b, 2));
+        assert_eq!(b[..n], [0xFF, 0xFF, 0x02, 0x02, 0x0A, 0xF1]);
         let (b, n) = encode(|b| read(b, 1, 0x2B, 1));
         assert_eq!(b[..n], [0xFF, 0xFF, 0x01, 0x04, 0x02, 0x2B, 0x01, 0xCC]);
         let (b, n) = encode(|b| write(b, 1, 0x2A, &[0x64, 0x80]));

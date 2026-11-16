@@ -28,6 +28,15 @@ fn instructions_are_encoded_as_rustypot_sends_them() {
         b[..n],
         [0xff, 0xff, 0xfd, 0x0, 0x2, 0x3, 0x0, 0x8, 0x2f, 0x72]
     );
+    // The Clear Multi-Turn example of the protocol 2.0 manual.
+    let (b, n) = encode(|b| clear_multi_turn(b, 1));
+    assert_eq!(
+        b[..n],
+        [
+            0xFF, 0xFF, 0xFD, 0x00, 0x01, 0x08, 0x00, 0x10, 0x01, 0x44, 0x58, 0x4C, 0x22, 0xB1,
+            0xDC
+        ]
+    );
     let (b, n) = encode(|b| read(b, 1, 0x2B, 2));
     assert_eq!(
         b[..n],

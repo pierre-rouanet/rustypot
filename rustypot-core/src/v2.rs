@@ -175,6 +175,14 @@ pub fn factory_reset(buf: &mut [u8], id: u8, keep: u8) -> Result<usize, Error> {
     w.finish()
 }
 
+/// A Clear Multi-Turn of `id`, which zeroes its turn count: Clear with `0x01` and the
+/// fixed bytes `"DXL" 0x22`.
+pub fn clear_multi_turn(buf: &mut [u8], id: u8) -> Result<usize, Error> {
+    let mut w = Writer::new(buf, id, instruction::CLEAR)?;
+    w.extend(&[0x01, b'D', b'X', b'L', 0x22])?;
+    w.finish()
+}
+
 /// A Read of `length` bytes from `addr` of `id`.
 pub fn read(buf: &mut [u8], id: u8, addr: u16, length: u16) -> Result<usize, Error> {
     let mut w = Writer::new(buf, id, instruction::READ)?;

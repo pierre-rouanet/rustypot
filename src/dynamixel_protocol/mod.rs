@@ -1,11 +1,6 @@
 #[cfg(feature = "std")]
-use crate::Transport;
-
-pub(crate) mod packet;
-#[cfg(any(feature = "std", feature = "async"))]
-use packet::Packet;
-#[cfg(feature = "std")]
-use packet::{InstructionPacket, StatusPacket};
+mod blocking;
+mod exchange;
 
 pub(crate) mod v1;
 pub use v1::DynamixelErrorV1;
@@ -14,20 +9,19 @@ use v1::V1;
 pub(crate) mod v2;
 use v2::V2;
 
-#[cfg(test)]
-mod equivalence_tests;
-
 #[cfg(feature = "std")]
 use crate::Result;
+#[cfg(feature = "std")]
+use blocking::{run, BlockingLink};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum ProtocolKind {
     V1(V1),
     /// The bool routes sync reads through fast sync read (protocol v2 only)
     V2(V2, bool),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Raw dynamixel communication messages controller (protocol v1 or v2)
 pub struct DynamixelProtocolHandler {
     pub(crate) protocol: ProtocolKind,
@@ -161,20 +155,9 @@ impl DynamixelProtocolHandler {
     }
 }
 
-/// The blocking API, over a [`Transport`].
+/// The blocking API, over a [`Transport`](crate::Transport).
 #[cfg(feature = "std")]
 impl DynamixelProtocolHandler {
-    /// Sleep the configured post delay, if there is one.
-    ///
-    /// Called after every bus transaction, whether or not it succeeded: the delay is
-    /// there to leave a gap on the wire, and a transaction that timed out has used the
-    /// bus just the same -- an immediate retry is exactly the case it guards against.
-    fn sleep_post_delay(&self) {
-        if let Some(delay) = self.post_delay {
-            std::thread::sleep(delay);
-        }
-    }
-
     /// Send a ping instruction.
     ///
     /// Ping the motor with specified `id`.
@@ -201,10 +184,7 @@ impl DynamixelProtocolHandler {
     /// }
     /// ```
     pub fn ping(&self, serial_port: &mut (impl crate::Transport + ?Sized), id: u8) -> Result<bool> {
-        match &self.protocol {
-            ProtocolKind::V1(p) => p.ping(serial_port, id),
-            ProtocolKind::V2(p, _) => p.ping(serial_port, id),
-        }
+        run(self.ping_async(&mut BlockingLink::new(serial_port), id))
     }
 
     /// Ping every motor at once, and return the ids that answer.
@@ -221,14 +201,7 @@ impl DynamixelProtocolHandler {
         serial_port: &mut (impl crate::Transport + ?Sized),
     ) -> Result<Vec<u8>> {
         let window = self.broadcast_ping_window(serial_port.baud_rate()?);
-        let timeout = serial_port.timeout();
-        let ids = match &self.protocol {
-            ProtocolKind::V1(p) => p.broadcast_ping(serial_port, window),
-            ProtocolKind::V2(p, _) => p.broadcast_ping(serial_port, window),
-        };
-        serial_port.set_timeout(timeout)?;
-        self.sleep_post_delay();
-        ids
+        run(self.broadcast_ping_async(&mut BlockingLink::new(serial_port), window))
     }
 
     /// Send a reboot instruction.
@@ -240,10 +213,7 @@ impl DynamixelProtocolHandler {
         serial_port: &mut (impl crate::Transport + ?Sized),
         id: u8,
     ) -> Result<bool> {
-        match &self.protocol {
-            ProtocolKind::V1(p) => p.reboot(serial_port, id),
-            ProtocolKind::V2(p, _) => p.reboot(serial_port, id),
-        }
+        run(self.reboot_async(&mut BlockingLink::new(serial_port), id))
     }
 
     /// Factory reset instruction.
@@ -257,40 +227,21 @@ impl DynamixelProtocolHandler {
         conserve_id_only: bool,
         conserve_id_and_baudrate: bool,
     ) -> Result<()> {
-        self.factory_reset_with_error(serial_port, id, conserve_id_only, conserve_id_and_baudrate)
-            .map(|_| ())
-    }
-
-    fn factory_reset_with_error(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        id: u8,
-        conserve_id_only: bool,
-        conserve_id_and_baudrate: bool,
-    ) -> Result<StatusError> {
-        match &self.protocol {
-            ProtocolKind::V1(_) if conserve_id_only || conserve_id_and_baudrate => {
-                return Err(Box::new(CommunicationErrorKind::Unsupported));
-            }
-            ProtocolKind::V1(protocol) => protocol.factory_reset(port, id, false, false),
-            ProtocolKind::V2(protocol, _) => {
-                protocol.factory_reset(port, id, conserve_id_only, conserve_id_and_baudrate)
-            }
-        }
-        .map(StatusError::new)
+        run(self.factory_reset_async(
+            &mut BlockingLink::new(serial_port),
+            id,
+            conserve_id_only,
+            conserve_id_and_baudrate,
+        ))
+        .map(|_| ())
     }
 
     pub(crate) fn reset_feetech_parameters(
         &self,
-        port: &mut (impl Transport + ?Sized),
+        port: &mut (impl crate::Transport + ?Sized),
         id: u8,
     ) -> Result<StatusError> {
-        if self.protocol_version() != 1 {
-            return Err(Box::new(CommunicationErrorKind::Unsupported));
-        }
-        let result = self.factory_reset_with_error(port, id, false, false);
-        self.sleep_post_delay();
-        result
+        run(self.reset_feetech_parameters_async(&mut BlockingLink::new(port), id))
     }
 
     /// Zero the turn count of motor `id`: Feetech's RESET instruction (0x0A) on protocol
@@ -315,24 +266,10 @@ impl DynamixelProtocolHandler {
     /// afterwards.
     pub fn reset_turn_count(
         &self,
-        serial_port: &mut (impl Transport + ?Sized),
+        serial_port: &mut (impl crate::Transport + ?Sized),
         id: u8,
     ) -> Result<StatusError> {
-        let res = match &self.protocol {
-            ProtocolKind::V1(p) => p.reset_turn_count(serial_port, id),
-            ProtocolKind::V2(p, _) => {
-                let timeout = serial_port.timeout();
-                let res = serial_port
-                    .set_timeout(timeout.max(CLEAR_TIMEOUT))
-                    .map_err(Into::into)
-                    .and_then(|()| p.reset_turn_count(serial_port, id));
-                serial_port.set_timeout(timeout)?;
-                res
-            }
-        }
-        .map(StatusError::new);
-        self.sleep_post_delay();
-        res
+        run(self.reset_turn_count_async(&mut BlockingLink::new(serial_port), id))
     }
 
     /// Reads raw register bytes.
@@ -373,12 +310,7 @@ impl DynamixelProtocolHandler {
         addr: u16,
         length: u8,
     ) -> Result<Vec<u8>> {
-        let res = match &self.protocol {
-            ProtocolKind::V1(p) => p.read(serial_port, id, addr, length),
-            ProtocolKind::V2(p, _) => p.read(serial_port, id, addr, length),
-        };
-        self.sleep_post_delay();
-        res
+        Ok(self.read_with_error(serial_port, id, addr, length)?.0)
     }
 
     /// Writes raw bytes to register.
@@ -417,12 +349,8 @@ impl DynamixelProtocolHandler {
         addr: u16,
         data: &[u8],
     ) -> Result<()> {
-        let res = match &self.protocol {
-            ProtocolKind::V1(p) => p.write(serial_port, id, addr, data),
-            ProtocolKind::V2(p, _) => p.write(serial_port, id, addr, data),
-        };
-        self.sleep_post_delay();
-        res
+        self.write_with_error(serial_port, id, addr, data)
+            .map(|_| ())
     }
 
     /// Same as [DynamixelProtocolHandler::read], and also returns the status packet's
@@ -449,13 +377,7 @@ impl DynamixelProtocolHandler {
         addr: u16,
         length: u8,
     ) -> Result<(Vec<u8>, StatusError)> {
-        let res = match &self.protocol {
-            ProtocolKind::V1(p) => p.read_with_error(serial_port, id, addr, length),
-            ProtocolKind::V2(p, _) => p.read_with_error(serial_port, id, addr, length),
-        }
-        .map(|(values, e)| (values, StatusError::new(e)));
-        self.sleep_post_delay();
-        res
+        run(self.read_with_error_async(&mut BlockingLink::new(serial_port), id, addr, length))
     }
 
     /// Same as [DynamixelProtocolHandler::write], and also returns the status packet's
@@ -467,13 +389,7 @@ impl DynamixelProtocolHandler {
         addr: u16,
         data: &[u8],
     ) -> Result<StatusError> {
-        let res = match &self.protocol {
-            ProtocolKind::V1(p) => p.write_with_error(serial_port, id, addr, data),
-            ProtocolKind::V2(p, _) => p.write_with_error(serial_port, id, addr, data),
-        }
-        .map(StatusError::new);
-        self.sleep_post_delay();
-        res
+        run(self.write_with_error_async(&mut BlockingLink::new(serial_port), id, addr, data))
     }
 
     pub fn write_fb(
@@ -483,14 +399,7 @@ impl DynamixelProtocolHandler {
         addr: u16,
         data: &[u8],
     ) -> Result<Vec<u8>> {
-        match &self.protocol {
-            ProtocolKind::V1(p) => {
-                let res = p.write_fb(serial_port, id, addr, data);
-                self.sleep_post_delay();
-                res
-            }
-            ProtocolKind::V2(..) => Err(Box::new(CommunicationErrorKind::Unsupported)),
-        }
+        run(self.write_fb_async(&mut BlockingLink::new(serial_port), id, addr, data))
     }
 
     /// Reads raw register bytes from multiple ids at once.
@@ -537,13 +446,11 @@ impl DynamixelProtocolHandler {
         addr: u16,
         length: u8,
     ) -> Result<Vec<Vec<u8>>> {
-        let res = match &self.protocol {
-            ProtocolKind::V1(p) => p.sync_read(serial_port, ids, addr, length),
-            ProtocolKind::V2(p, false) => p.sync_read(serial_port, ids, addr, length),
-            ProtocolKind::V2(p, true) => p.fast_sync_read(serial_port, ids, addr, length),
-        };
-        self.sleep_post_delay();
-        res
+        Ok(self
+            .sync_read_with_error(serial_port, ids, addr, length)?
+            .into_iter()
+            .map(|(values, _)| values)
+            .collect())
     }
 
     /// Same as [DynamixelProtocolHandler::sync_read], and also returns each motor's
@@ -560,18 +467,7 @@ impl DynamixelProtocolHandler {
         addr: u16,
         length: u8,
     ) -> Result<Vec<(Vec<u8>, StatusError)>> {
-        let res = match &self.protocol {
-            ProtocolKind::V1(p) => p.sync_read_with_error(serial_port, ids, addr, length),
-            ProtocolKind::V2(p, false) => p.sync_read_with_error(serial_port, ids, addr, length),
-            ProtocolKind::V2(p, true) => {
-                p.fast_sync_read_with_error(serial_port, ids, addr, length)
-            }
-        };
-        self.sleep_post_delay();
-        Ok(res?
-            .into_iter()
-            .map(|(values, e)| (values, StatusError::new(e)))
-            .collect())
+        run(self.sync_read_with_error_async(&mut BlockingLink::new(serial_port), ids, addr, length))
     }
 
     /// Reads raw register bytes from multiple ids at once, using a single status packet.
@@ -618,16 +514,7 @@ impl DynamixelProtocolHandler {
         addr: u16,
         length: u8,
     ) -> Result<Vec<Vec<u8>>> {
-        // The v1 arm never reaches the bus, so it has no gap to leave -- same shape as
-        // write_fb.
-        match &self.protocol {
-            ProtocolKind::V1(_) => Err(Box::new(CommunicationErrorKind::Unsupported)),
-            ProtocolKind::V2(p, _) => {
-                let res = p.fast_sync_read(serial_port, ids, addr, length);
-                self.sleep_post_delay();
-                res
-            }
-        }
+        run(self.fast_sync_read_async(&mut BlockingLink::new(serial_port), ids, addr, length))
     }
 
     /// Write raw bytes to multiple ids at once.
@@ -668,329 +555,13 @@ impl DynamixelProtocolHandler {
         addr: u16,
         data: &[Vec<u8>],
     ) -> Result<()> {
-        let res = match &self.protocol {
-            ProtocolKind::V1(p) => p.sync_write(serial_port, ids, addr, data),
-            ProtocolKind::V2(p, _) => p.sync_write(serial_port, ids, addr, data),
-        };
-        self.sleep_post_delay();
-        res
-    }
-}
-
-/// The ids of the status packets in `bytes`. Anything that does not frame one (a stray
-/// byte, a packet cut short, a bad checksum) is skipped a byte at a time until the next
-/// header, so it costs that packet and not the ones after it.
-#[cfg(any(feature = "std", feature = "async"))]
-pub(crate) fn status_packet_ids<P: Packet>(bytes: &[u8]) -> Vec<u8> {
-    let mut ids = Vec::new();
-    let mut start = 0;
-    while start + P::HEADER_SIZE <= bytes.len() {
-        let packet = P::get_payload_size(&bytes[start..start + P::HEADER_SIZE])
-            .ok()
-            .map(|payload| &bytes[start..bytes.len().min(start + P::HEADER_SIZE + payload)]);
-        match packet {
-            Some(packet) if P::status_packet(packet, packet[P::ID_POSITION]).is_ok() => {
-                ids.push(packet[P::ID_POSITION]);
-                start += packet.len();
-            }
-            _ => start += 1,
-        }
-    }
-    ids
-}
-
-/// The data of the status packet answering a read of `length` bytes, `data` being its
-/// parameters and `error` its error field. Shared with the async API.
-///
-/// A motor answers a read with the bytes it was asked for. A status packet with any other
-/// number of them is not that answer, however right its id and checksum: the answer to an
-/// earlier instruction arriving late, say, or a motor answering with its error field
-/// alone. Handing it on would have the caller decode a value the register never held, so
-/// it is an error: a [`ResponseSizeError`], which says what arrived and keeps the motor's
-/// error field (with `std`, inside an `io::Error` of kind `InvalidData`).
-pub(crate) fn read_data(data: &[u8], error: u8, length: u8) -> crate::Result<Vec<u8>> {
-    if data.len() != usize::from(length) {
-        return Err(ResponseSizeError {
-            expected: usize::from(length),
-            got: data.len(),
-            status: StatusError::new(error),
-        }
-        .boxed());
-    }
-    Ok(data.to_vec())
-}
-
-#[cfg(feature = "std")]
-trait Protocol<P: Packet> {
-    fn ping(&self, port: &mut (impl Transport + ?Sized), id: u8) -> Result<bool> {
-        self.send_instruction_packet(port, P::ping_packet(id).as_ref())?;
-
-        Ok(self.read_status_packet(port, id).is_ok())
-    }
-
-    /// Ping the broadcast id, collect every byte that arrives until `window` closes, and
-    /// return the ids of the status packets among them. Changes the port's timeout; the
-    /// caller puts it back.
-    fn broadcast_ping(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        window: Duration,
-    ) -> Result<Vec<u8>> {
-        self.send_instruction_packet(port, P::ping_packet(P::BROADCAST_ID).as_ref())?;
-        let deadline = Instant::now() + window;
-        let mut received = Vec::new();
-        let mut chunk = [0u8; 256];
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            port.set_timeout(left)?;
-            match port.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => received.extend_from_slice(&chunk[..n]),
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => break,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(status_packet_ids::<P>(&received))
-    }
-
-    fn reboot(&self, port: &mut (impl Transport + ?Sized), id: u8) -> Result<bool> {
-        self.send_instruction_packet(port, P::reboot_packet(id).as_ref())?;
-
-        Ok(self.read_status_packet(port, id).is_ok())
-    }
-
-    fn factory_reset(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        id: u8,
-        conserve_id_only: bool,
-        conserve_id_and_baudrate: bool,
-    ) -> Result<u8> {
-        self.send_instruction_packet(
-            port,
-            P::factory_reset_packet(id, conserve_id_only, conserve_id_and_baudrate).as_ref(),
-        )?;
-        self.read_status_packet(port, id)
-            .map(|packet| packet.error_byte())
-    }
-
-    fn reset_turn_count(&self, port: &mut (impl Transport + ?Sized), id: u8) -> Result<u8> {
-        self.send_instruction_packet(port, P::reset_turn_count_packet(id).as_ref())?;
-        self.read_status_packet(port, id).map(|sp| sp.error_byte())
-    }
-
-    fn read(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        id: u8,
-        addr: u16,
-        length: u8,
-    ) -> Result<Vec<u8>> {
-        self.send_instruction_packet(port, P::read_packet(id, addr, length)?.as_ref())?;
-        let sp = self.read_status_packet(port, id)?;
-        read_data(sp.params(), sp.error_byte(), length)
-    }
-    fn write(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        id: u8,
-        addr: u16,
-        data: &[u8],
-    ) -> Result<()> {
-        self.send_instruction_packet(port, P::write_packet(id, addr, data)?.as_ref())?;
-        self.read_status_packet(port, id).map(|_| ())
-    }
-
-    fn read_with_error(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        id: u8,
-        addr: u16,
-        length: u8,
-    ) -> Result<(Vec<u8>, u8)> {
-        self.send_instruction_packet(port, P::read_packet(id, addr, length)?.as_ref())?;
-        let sp = self.read_status_packet(port, id)?;
-        Ok((
-            read_data(sp.params(), sp.error_byte(), length)?,
-            sp.error_byte(),
-        ))
-    }
-
-    fn write_with_error(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        id: u8,
-        addr: u16,
-        data: &[u8],
-    ) -> Result<u8> {
-        self.send_instruction_packet(port, P::write_packet(id, addr, data)?.as_ref())?;
-        self.read_status_packet(port, id).map(|sp| sp.error_byte())
-    }
-
-    fn write_fb(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        id: u8,
-        addr: u16,
-        data: &[u8],
-    ) -> Result<Vec<u8>> {
-        self.send_instruction_packet(port, P::write_packet(id, addr, data)?.as_ref())?;
-        self.read_status_packet(port, id)
-            .map(|sp| sp.params().to_vec())
-    }
-
-    fn sync_read(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        ids: &[u8],
-        addr: u16,
-        length: u8,
-    ) -> Result<Vec<Vec<u8>>> {
-        self.send_instruction_packet(port, P::sync_read_packet(ids, addr, length)?.as_ref())?;
-        let mut result = Vec::new();
-        for &id in ids {
-            let data = self
-                .read_status_packet(port, id)
-                .and_then(|sp| read_data(sp.params(), sp.error_byte(), length))
-                .map_err(|cause| SyncReadError::boxed(id, cause))?;
-            result.push(data);
-        }
-        Ok(result)
-    }
-    fn sync_read_with_error(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        ids: &[u8],
-        addr: u16,
-        length: u8,
-    ) -> Result<Vec<(Vec<u8>, u8)>> {
-        self.send_instruction_packet(port, P::sync_read_packet(ids, addr, length)?.as_ref())?;
-        let mut result = Vec::with_capacity(ids.len());
-        for &id in ids {
-            let answer = self
-                .read_status_packet(port, id)
-                .and_then(|sp| {
-                    Ok((
-                        read_data(sp.params(), sp.error_byte(), length)?,
-                        sp.error_byte(),
-                    ))
-                })
-                .map_err(|cause| SyncReadError::boxed(id, cause))?;
-            result.push(answer);
-        }
-        Ok(result)
-    }
-    fn sync_write(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        ids: &[u8],
-        addr: u16,
-        data: &[Vec<u8>],
-    ) -> Result<()> {
-        self.send_instruction_packet(port, P::sync_write_packet(ids, addr, data)?.as_ref())?;
-        Ok(())
-    }
-
-    const MAX_FLUSH_RETRIES: usize = 3;
-    const FLUSH_RETRY_DELAY_MS: u64 = 5;
-
-    fn flush_if_needed(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        max_retries: usize,
-        flush_after_delay: Duration,
-    ) -> Result<()> {
-        for _attempt in 1..=max_retries {
-            if self.is_input_buffer_empty(port)? {
-                return Ok(());
-            }
-            // log::warn!(
-            //     "Input buffer not empty before sending instruction, flushing... (retry {}/{})",
-            //     attempt,
-            //     max_retries
-            // );
-            self.flush(port)?;
-            std::thread::sleep(flush_after_delay);
-        }
-        if self.is_input_buffer_empty(port)? {
-            Ok(())
-        } else {
-            // log::error!("Could not flush input buffer before sending instruction");
-            Err(Box::new(CommunicationErrorKind::TimeoutError))
-        }
-    }
-
-    fn send_instruction_packet(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        packet: &dyn InstructionPacket<P>,
-    ) -> Result<()> {
-        // Before we send an instruction
-        // The input buffer should always be empty
-        // (if not, it means that an old corrupted message need to be flushed)
-        self.flush_if_needed(
-            port,
-            Self::MAX_FLUSH_RETRIES,
-            Duration::from_millis(Self::FLUSH_RETRY_DELAY_MS),
-        )?;
-
-        // log::debug!(">>> {:?}", packet.to_bytes());
-
-        match port.write_all(&packet.to_bytes()) {
-            Ok(_) => Ok(()),
-            Err(_) => Err(Box::new(CommunicationErrorKind::TimeoutError)),
-        }
-    }
-    /// Read one status packet off the wire, header included, without interpreting it.
-    fn read_status_packet_bytes(&self, port: &mut (impl Transport + ?Sized)) -> Result<Vec<u8>> {
-        let mut header = vec![0u8; P::HEADER_SIZE];
-        port.read_exact(&mut header)?;
-
-        let payload_size = P::get_payload_size(&header)?;
-        let mut payload = vec![0u8; payload_size];
-        port.read_exact(&mut payload)?;
-
-        let mut data = Vec::new();
-        data.extend(header);
-        data.extend(payload);
-
-        // log::debug!("<<< {data:?}");
-
-        Ok(data)
-    }
-
-    fn read_status_packet(
-        &self,
-        port: &mut (impl Transport + ?Sized),
-        sender_id: u8,
-    ) -> Result<Box<dyn StatusPacket<P>>> {
-        let data = self.read_status_packet_bytes(port)?;
-        P::status_packet(&data, sender_id)
-    }
-
-    fn is_input_buffer_empty(&self, port: &mut (impl Transport + ?Sized)) -> Result<bool> {
-        let n = port.bytes_to_read()?;
-        Ok(n == 0)
-    }
-
-    fn flush(&self, port: &mut (impl Transport + ?Sized)) -> Result<()> {
-        let n = port.bytes_to_read()?;
-        if n > 0 {
-            // log::info!("Needed to flush serial port ({n} bytes)...");
-            let mut buff = vec![0u8; n];
-            port.read_exact(&mut buff)?;
-        }
-
-        Ok(())
+        run(self.sync_write_async(&mut BlockingLink::new(serial_port), ids, addr, data))
     }
 }
 
 use core::{fmt, time::Duration};
 #[cfg(feature = "std")]
-use std::{io, time::Instant};
+use std::io;
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -1249,6 +820,27 @@ impl fmt::Display for ResponseSizeError {
 
 impl core::error::Error for ResponseSizeError {}
 
+/// The data of the status packet answering a read of `length` bytes, `data` being its
+/// parameters and `error` its error field.
+///
+/// A motor answers a read with the bytes it was asked for. A status packet with any other
+/// number of them is not that answer, however right its id and checksum: the answer to an
+/// earlier instruction arriving late, say, or a motor answering with its error field
+/// alone. Handing it on would have the caller decode a value the register never held, so
+/// it is an error: a [`ResponseSizeError`], which says what arrived and keeps the motor's
+/// error field (with `std`, inside an `io::Error` of kind `InvalidData`).
+pub(crate) fn read_data(data: &[u8], error: u8, length: u8) -> crate::Result<Vec<u8>> {
+    if data.len() != usize::from(length) {
+        return Err(ResponseSizeError {
+            expected: usize::from(length),
+            got: data.len(),
+            status: StatusError::new(error),
+        }
+        .boxed());
+    }
+    Ok(data.to_vec())
+}
+
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
@@ -1315,23 +907,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_read_says_which_motor_answered_in_place_of_a_silent_one() {
-        // Motors 10 and 11 are asked. Motor 10 is silent, so the first status packet on
-        // the wire is motor 11's.
-        let dph = DynamixelProtocolHandler::v1();
-        let mut port = FakePort::new(vec![SYNC_READ_RESPONSE[7..14].to_vec()]);
-
-        let error = dph.sync_read(&mut port, &[10, 11], 43, 1).unwrap_err();
-
-        let error = error.downcast_ref::<SyncReadError>().unwrap();
-        assert_eq!(error.id, 10);
-        assert_eq!(
-            error.to_string(),
-            "motor 10: Incorrect id (11 instead of 10)"
-        );
-    }
-
-    #[test]
     fn sync_write_honours_the_post_delay() {
         let dph = DynamixelProtocolHandler::v1().with_post_delay(POST_DELAY);
         let mut port = FakePort::new(vec![]);
@@ -1361,6 +936,165 @@ mod tests {
         assert!(
             elapsed >= POST_DELAY,
             "sync_read returned after {elapsed:?}, before the {POST_DELAY:?} post delay"
+        );
+    }
+
+    #[test]
+    fn a_broadcast_ping_lists_every_motor_that_answers() {
+        // Motors 1 and 3 answer; motor 2's status packet arrives with a broken checksum.
+        let answers = [
+            [0xFF, 0xFF, 0x01, 0x02, 0x00, 0xFC],
+            [0xFF, 0xFF, 0x02, 0x02, 0x00, 0x00],
+            [0xFF, 0xFF, 0x03, 0x02, 0x00, 0xFA],
+        ]
+        .concat();
+        let mut port = FakePort::new(vec![answers]);
+        let written = port.written();
+        let settings = port.settings();
+
+        let ids = DynamixelProtocolHandler::v1()
+            .broadcast_ping(&mut port)
+            .unwrap();
+
+        assert_eq!(ids, [1, 3]);
+        // One ping, to the broadcast id.
+        assert_eq!(
+            *written.lock().unwrap(),
+            [vec![0xFF, 0xFF, 0xFE, 0x02, 0x01, 0xFE]]
+        );
+        // The port's own timeout is back once the window closes.
+        let timeouts = &settings.lock().unwrap().timeouts;
+        assert_eq!(timeouts.last(), timeouts.first());
+    }
+
+    #[test]
+    fn a_broadcast_ping_resyncs_past_bytes_that_do_not_frame_a_packet() {
+        // Motor 1, a stray byte, a packet cut short after its header, then motor 3.
+        let answers = [
+            &[0xFF, 0xFF, 0x01, 0x02, 0x00, 0xFC][..],
+            &[0x00],
+            &[0xFF, 0xFF, 0x02, 0x02],
+            &[0xFF, 0xFF, 0x03, 0x02, 0x00, 0xFA],
+        ]
+        .concat();
+        let mut port = FakePort::new(vec![answers]);
+
+        let ids = DynamixelProtocolHandler::v1()
+            .broadcast_ping(&mut port)
+            .unwrap();
+
+        assert_eq!(ids, [1, 3]);
+    }
+
+    #[test]
+    fn a_broadcast_ping_reads_protocol_v2_status_packets() {
+        let answer = vec![
+            0xFF, 0xFF, 0xFD, 0x00, 0x01, 0x08, 0x00, 0x55, 0x00, 0xA6, 0x00, 0x00, 0x00, 0x8C,
+            0xC0,
+        ];
+        let mut port = FakePort::new(vec![answer]);
+
+        let ids = DynamixelProtocolHandler::v2()
+            .broadcast_ping(&mut port)
+            .unwrap();
+
+        assert_eq!(ids, [1]);
+    }
+
+    #[test]
+    fn the_broadcast_ping_window_leaves_every_id_its_turn() {
+        // 253 ids at 3 ms each, the 16 ms of a USB latency timer, and 253 six-byte status
+        // packets at 1 Mbps.
+        assert_eq!(
+            DynamixelProtocolHandler::v1().broadcast_ping_window(1_000_000),
+            Duration::from_micros(253 * 3_000 + 16_000 + 253 * 6 * 10)
+        );
+    }
+
+    #[test]
+    fn a_sync_read_names_the_motor_that_did_not_answer() {
+        // Motors 10 and 11 answer, 12 does not.
+        let dph = DynamixelProtocolHandler::v1();
+        let mut port = FakePort::new(vec![SYNC_READ_RESPONSE[..14].to_vec()]);
+
+        let err = dph.sync_read(&mut port, &[10, 11, 12], 43, 1).unwrap_err();
+
+        assert_eq!(err.downcast_ref::<SyncReadError>().unwrap().id, 12);
+        assert!(err.to_string().starts_with("motor 12: "), "{err}");
+    }
+
+    #[test]
+    fn a_fast_sync_read_names_the_motor_that_did_not_answer() {
+        // The e-manual's answer from motors 3, 7 and 4, with motor 4's block missing.
+        let answer = [
+            0xFF, 0xFF, 0xFD, 0x00, 0xFE, 0x19, 0x00, 0x55, //
+            0x00, 0x03, 0xA6, 0x00, 0x00, 0x00, 0x84, 0x08, //
+            0x00, 0x07, 0x1F, 0x08, 0x00, 0x00, 0x16, 0xCA,
+        ];
+        let dph = DynamixelProtocolHandler::v2().with_fast_sync_read();
+        let mut port = FakePort::new(vec![answer.to_vec()]);
+
+        let err = dph.sync_read(&mut port, &[3, 7, 4], 132, 4).unwrap_err();
+
+        let err = err.downcast_ref::<SyncReadError>().unwrap();
+        assert_eq!(err.id, 4);
+        assert_eq!(err.to_string(), "motor 4: Timeout error");
+    }
+
+    #[test]
+    fn protocol_v2_reaches_registers_above_255() {
+        // XL330 indirect data 21 sits at 634.
+        let dph = DynamixelProtocolHandler::v2();
+        let mut port = FakePort::new(vec![]);
+        let written = port.written();
+
+        assert!(dph.read(&mut port, 1, 634, 2).is_err()); // no answer scripted
+        let packet = &written.lock().unwrap()[0];
+        // Instruction 0x02 (read), then the address and the length, little-endian.
+        assert_eq!(packet[7..12], [0x02, 0x7A, 0x02, 0x02, 0x00]);
+    }
+
+    #[test]
+    fn protocol_v1_refuses_an_address_it_cannot_carry() {
+        let dph = DynamixelProtocolHandler::v1();
+        let mut port = FakePort::new(vec![]);
+        let written = port.written();
+
+        let err = dph.read(&mut port, 1, 256, 1).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<CommunicationErrorKind>(),
+            Some(CommunicationErrorKind::AddressOutOfRange(256))
+        ));
+        assert!(dph.sync_write(&mut port, &[1], 300, &[vec![0]]).is_err());
+        // Nothing reached the bus.
+        assert!(written.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn no_post_delay_configured_means_no_sleep() {
+        let dph = DynamixelProtocolHandler::v1();
+        let mut port = FakePort::new(vec![SYNC_READ_RESPONSE.to_vec()]);
+
+        let start = Instant::now();
+        dph.sync_read(&mut port, &[10, 11, 12], 43, 1).unwrap();
+
+        assert!(start.elapsed() < POST_DELAY);
+    }
+
+    #[test]
+    fn a_sync_read_says_which_motor_answered_in_place_of_a_silent_one() {
+        // Motors 10 and 11 are asked. Motor 10 is silent, so the first status packet on
+        // the wire is motor 11's.
+        let dph = DynamixelProtocolHandler::v1();
+        let mut port = FakePort::new(vec![SYNC_READ_RESPONSE[7..14].to_vec()]);
+
+        let error = dph.sync_read(&mut port, &[10, 11], 43, 1).unwrap_err();
+
+        let error = error.downcast_ref::<SyncReadError>().unwrap();
+        assert_eq!(error.id, 10);
+        assert_eq!(
+            error.to_string(),
+            "motor 10: Incorrect id (11 instead of 10)"
         );
     }
 
@@ -1581,147 +1315,5 @@ mod tests {
             [vec![0xFF, 0xFF, 0x02, 0x02, 0x0A, 0xF1]]
         );
         assert_eq!(settings.lock().unwrap().timeouts.len(), 1);
-    }
-
-    #[test]
-    fn a_broadcast_ping_lists_every_motor_that_answers() {
-        // Motors 1 and 3 answer; motor 2's status packet arrives with a broken checksum.
-        let answers = [
-            [0xFF, 0xFF, 0x01, 0x02, 0x00, 0xFC],
-            [0xFF, 0xFF, 0x02, 0x02, 0x00, 0x00],
-            [0xFF, 0xFF, 0x03, 0x02, 0x00, 0xFA],
-        ]
-        .concat();
-        let mut port = FakePort::new(vec![answers]);
-        let written = port.written();
-        let settings = port.settings();
-
-        let ids = DynamixelProtocolHandler::v1()
-            .broadcast_ping(&mut port)
-            .unwrap();
-
-        assert_eq!(ids, [1, 3]);
-        // One ping, to the broadcast id.
-        assert_eq!(
-            *written.lock().unwrap(),
-            [vec![0xFF, 0xFF, 0xFE, 0x02, 0x01, 0xFE]]
-        );
-        // The port's own timeout is back once the window closes.
-        let timeouts = &settings.lock().unwrap().timeouts;
-        assert_eq!(timeouts.last(), timeouts.first());
-    }
-
-    #[test]
-    fn a_broadcast_ping_resyncs_past_bytes_that_do_not_frame_a_packet() {
-        // Motor 1, a stray byte, a packet cut short after its header, then motor 3.
-        let answers = [
-            &[0xFF, 0xFF, 0x01, 0x02, 0x00, 0xFC][..],
-            &[0x00],
-            &[0xFF, 0xFF, 0x02, 0x02],
-            &[0xFF, 0xFF, 0x03, 0x02, 0x00, 0xFA],
-        ]
-        .concat();
-        let mut port = FakePort::new(vec![answers]);
-
-        let ids = DynamixelProtocolHandler::v1()
-            .broadcast_ping(&mut port)
-            .unwrap();
-
-        assert_eq!(ids, [1, 3]);
-    }
-
-    #[test]
-    fn a_broadcast_ping_reads_protocol_v2_status_packets() {
-        let answer = vec![
-            0xFF, 0xFF, 0xFD, 0x00, 0x01, 0x08, 0x00, 0x55, 0x00, 0xA6, 0x00, 0x00, 0x00, 0x8C,
-            0xC0,
-        ];
-        let mut port = FakePort::new(vec![answer]);
-
-        let ids = DynamixelProtocolHandler::v2()
-            .broadcast_ping(&mut port)
-            .unwrap();
-
-        assert_eq!(ids, [1]);
-    }
-
-    #[test]
-    fn the_broadcast_ping_window_leaves_every_id_its_turn() {
-        // 253 ids at 3 ms each, the 16 ms of a USB latency timer, and 253 six-byte status
-        // packets at 1 Mbps.
-        assert_eq!(
-            DynamixelProtocolHandler::v1().broadcast_ping_window(1_000_000),
-            Duration::from_micros(253 * 3_000 + 16_000 + 253 * 6 * 10)
-        );
-    }
-
-    #[test]
-    fn a_sync_read_names_the_motor_that_did_not_answer() {
-        // Motors 10 and 11 answer, 12 does not.
-        let dph = DynamixelProtocolHandler::v1();
-        let mut port = FakePort::new(vec![SYNC_READ_RESPONSE[..14].to_vec()]);
-
-        let err = dph.sync_read(&mut port, &[10, 11, 12], 43, 1).unwrap_err();
-
-        assert_eq!(err.downcast_ref::<SyncReadError>().unwrap().id, 12);
-        assert!(err.to_string().starts_with("motor 12: "), "{err}");
-    }
-
-    #[test]
-    fn a_fast_sync_read_names_the_motor_that_did_not_answer() {
-        // The e-manual's answer from motors 3, 7 and 4, with motor 4's block missing.
-        let answer = [
-            0xFF, 0xFF, 0xFD, 0x00, 0xFE, 0x19, 0x00, 0x55, //
-            0x00, 0x03, 0xA6, 0x00, 0x00, 0x00, 0x84, 0x08, //
-            0x00, 0x07, 0x1F, 0x08, 0x00, 0x00, 0x16, 0xCA,
-        ];
-        let dph = DynamixelProtocolHandler::v2().with_fast_sync_read();
-        let mut port = FakePort::new(vec![answer.to_vec()]);
-
-        let err = dph.sync_read(&mut port, &[3, 7, 4], 132, 4).unwrap_err();
-
-        let err = err.downcast_ref::<SyncReadError>().unwrap();
-        assert_eq!(err.id, 4);
-        assert_eq!(err.to_string(), "motor 4: Timeout error");
-    }
-
-    #[test]
-    fn protocol_v2_reaches_registers_above_255() {
-        // XL330 indirect data 21 sits at 634.
-        let dph = DynamixelProtocolHandler::v2();
-        let mut port = FakePort::new(vec![]);
-        let written = port.written();
-
-        assert!(dph.read(&mut port, 1, 634, 2).is_err()); // no answer scripted
-        let packet = &written.lock().unwrap()[0];
-        // Instruction 0x02 (read), then the address and the length, little-endian.
-        assert_eq!(packet[7..12], [0x02, 0x7A, 0x02, 0x02, 0x00]);
-    }
-
-    #[test]
-    fn protocol_v1_refuses_an_address_it_cannot_carry() {
-        let dph = DynamixelProtocolHandler::v1();
-        let mut port = FakePort::new(vec![]);
-        let written = port.written();
-
-        let err = dph.read(&mut port, 1, 256, 1).unwrap_err();
-        assert!(matches!(
-            err.downcast_ref::<CommunicationErrorKind>(),
-            Some(CommunicationErrorKind::AddressOutOfRange(256))
-        ));
-        assert!(dph.sync_write(&mut port, &[1], 300, &[vec![0]]).is_err());
-        // Nothing reached the bus.
-        assert!(written.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn no_post_delay_configured_means_no_sleep() {
-        let dph = DynamixelProtocolHandler::v1();
-        let mut port = FakePort::new(vec![SYNC_READ_RESPONSE.to_vec()]);
-
-        let start = Instant::now();
-        dph.sync_read(&mut port, &[10, 11, 12], 43, 1).unwrap();
-
-        assert!(start.elapsed() < POST_DELAY);
     }
 }
