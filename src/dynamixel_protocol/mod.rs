@@ -1,19 +1,22 @@
+#[cfg(feature = "std")]
 use crate::Transport;
 
-mod packet;
+pub(crate) mod packet;
+#[cfg(feature = "std")]
 use packet::{InstructionPacket, Packet, StatusPacket};
 
-mod v1;
+pub(crate) mod v1;
 pub use v1::DynamixelErrorV1;
 use v1::V1;
 
-mod v2;
+pub(crate) mod v2;
 use v2::V2;
 
+#[cfg(feature = "std")]
 use crate::Result;
 
 #[derive(Debug)]
-enum ProtocolKind {
+pub(crate) enum ProtocolKind {
     V1(V1),
     /// The bool routes sync reads through fast sync read (protocol v2 only)
     V2(V2, bool),
@@ -22,8 +25,8 @@ enum ProtocolKind {
 #[derive(Debug)]
 /// Raw dynamixel communication messages controller (protocol v1 or v2)
 pub struct DynamixelProtocolHandler {
-    protocol: ProtocolKind,
-    post_delay: Option<Duration>,
+    pub(crate) protocol: ProtocolKind,
+    pub(crate) post_delay: Option<Duration>,
 }
 
 impl DynamixelProtocolHandler {
@@ -88,17 +91,6 @@ impl DynamixelProtocolHandler {
         }
     }
 
-    /// Sleep the configured post delay, if there is one.
-    ///
-    /// Called after every bus transaction, whether or not it succeeded: the delay is
-    /// there to leave a gap on the wire, and a transaction that timed out has used the
-    /// bus just the same -- an immediate retry is exactly the case it guards against.
-    fn sleep_post_delay(&self) {
-        if let Some(delay) = self.post_delay {
-            std::thread::sleep(delay);
-        }
-    }
-
     /// Make [DynamixelProtocolHandler::sync_read] use Fast Sync Read.
     ///
     /// Protocol v2 only, and needs firmware accepting instruction 0x8A (XL330: v46+).
@@ -143,6 +135,38 @@ impl DynamixelProtocolHandler {
         match self.protocol {
             ProtocolKind::V1(_) => v1::MAX_ID,
             ProtocolKind::V2(..) => v2::MAX_ID,
+        }
+    }
+
+    /// How long a broadcast ping listens at `baudrate`: the window the vendor SDKs use.
+    ///
+    /// The status packets of every id the protocol allows (6 bytes each on v1, 14 on v2),
+    /// 3 ms of turn per id, and 16 ms for the latency timer of a USB serial adapter, which
+    /// can hold a short answer that long before passing it on.
+    pub fn broadcast_ping_window(&self, baudrate: u32) -> Duration {
+        let (status_size, max_id) = match self.protocol {
+            ProtocolKind::V1(_) => (6, v1::MAX_ID),
+            ProtocolKind::V2(..) => (14, v2::MAX_ID),
+        };
+        let max_id = u64::from(max_id);
+        let bits = status_size * max_id * 10;
+        Duration::from_micros(bits * 1_000_000 / u64::from(baudrate))
+            + Duration::from_millis(3 * max_id + 16)
+    }
+
+}
+
+/// The blocking API, over a [`Transport`].
+#[cfg(feature = "std")]
+impl DynamixelProtocolHandler {
+    /// Sleep the configured post delay, if there is one.
+    ///
+    /// Called after every bus transaction, whether or not it succeeded: the delay is
+    /// there to leave a gap on the wire, and a transaction that timed out has used the
+    /// bus just the same -- an immediate retry is exactly the case it guards against.
+    fn sleep_post_delay(&self) {
+        if let Some(delay) = self.post_delay {
+            std::thread::sleep(delay);
         }
     }
 
@@ -200,22 +224,6 @@ impl DynamixelProtocolHandler {
         serial_port.set_timeout(timeout)?;
         self.sleep_post_delay();
         ids
-    }
-
-    /// How long a broadcast ping listens at `baudrate`: the window the vendor SDKs use.
-    ///
-    /// The status packets of every id the protocol allows (6 bytes each on v1, 14 on v2),
-    /// 3 ms of turn per id, and 16 ms for the latency timer of a USB serial adapter, which
-    /// can hold a short answer that long before passing it on.
-    pub fn broadcast_ping_window(&self, baudrate: u32) -> Duration {
-        let (status_size, max_id) = match self.protocol {
-            ProtocolKind::V1(_) => (6, v1::MAX_ID),
-            ProtocolKind::V2(..) => (14, v2::MAX_ID),
-        };
-        let max_id = u64::from(max_id);
-        let bits = status_size * max_id * 10;
-        Duration::from_micros(bits * 1_000_000 / u64::from(baudrate))
-            + Duration::from_millis(3 * max_id + 16)
     }
 
     /// Send a reboot instruction.
@@ -667,6 +675,7 @@ impl DynamixelProtocolHandler {
 /// The ids of the status packets in `bytes`. Anything that does not frame one (a stray
 /// byte, a packet cut short, a bad checksum) is skipped a byte at a time until the next
 /// header, so it costs that packet and not the ones after it.
+#[cfg(feature = "std")]
 fn status_packet_ids<P: Packet>(bytes: &[u8]) -> Vec<u8> {
     let mut ids = Vec::new();
     let mut start = 0;
@@ -692,22 +701,22 @@ fn status_packet_ids<P: Packet>(bytes: &[u8]) -> Vec<u8> {
 /// earlier instruction arriving late, say, or a motor answering with its error field
 /// alone. Handing it on would have the caller decode a value the register never held, so
 /// it is an error: a [`ResponseSizeError`], which says what arrived and keeps the motor's
-/// error field, inside an `io::Error` of kind `InvalidData`.
+/// error field (with `std`, inside an `io::Error` of kind `InvalidData`).
+#[cfg(feature = "std")]
 fn read_data<P: Packet>(sp: &dyn StatusPacket<P>, length: u8) -> Result<Vec<u8>> {
     let data = sp.params();
     if data.len() != usize::from(length) {
-        return Err(Box::new(io::Error::new(
-            io::ErrorKind::InvalidData,
-            ResponseSizeError {
-                expected: usize::from(length),
-                got: data.len(),
-                status: StatusError::new(sp.error_byte()),
-            },
-        )));
+        return Err(ResponseSizeError {
+            expected: usize::from(length),
+            got: data.len(),
+            status: StatusError::new(sp.error_byte()),
+        }
+        .boxed());
     }
     Ok(data.to_vec())
 }
 
+#[cfg(feature = "std")]
 trait Protocol<P: Packet> {
     fn ping(&self, port: &mut (impl Transport + ?Sized), id: u8) -> Result<bool> {
         self.send_instruction_packet(port, P::ping_packet(id).as_ref())?;
@@ -967,10 +976,12 @@ trait Protocol<P: Packet> {
     }
 }
 
-use std::{
-    fmt, io,
-    time::{Duration, Instant},
-};
+use core::{fmt, time::Duration};
+#[cfg(feature = "std")]
+use std::{io, time::Instant};
+
+#[allow(unused_imports)]
+use crate::prelude::*;
 
 /// How long a protocol v2 servo is given to answer Clear (0x10), as the DynamixelSDK
 /// gives it: the clear can take a while, unlike a register access.
@@ -1055,7 +1066,7 @@ impl fmt::Display for StatusPacketError {
     }
 }
 
-impl std::error::Error for StatusPacketError {}
+impl core::error::Error for StatusPacketError {}
 
 /// Dynamixel Communication Error
 #[derive(Debug, Clone, Copy)]
@@ -1086,7 +1097,7 @@ impl fmt::Display for CommunicationErrorKind {
         }
     }
 }
-impl std::error::Error for CommunicationErrorKind {}
+impl core::error::Error for CommunicationErrorKind {}
 
 /// A sync read that failed at one motor's answer: which motor, and why.
 ///
@@ -1107,13 +1118,13 @@ pub struct SyncReadError {
     /// The motor whose answer failed.
     pub id: u8,
     /// Why: a [CommunicationErrorKind], or the I/O error of the read.
-    pub cause: Box<dyn std::error::Error>,
+    pub cause: Box<dyn core::error::Error>,
 }
 
 impl SyncReadError {
     /// Boxed as the crate's errors are: as a `Box<Self>`, `?` would box it a second time and
     /// `downcast_ref` would no longer find it.
-    pub(crate) fn boxed(id: u8, cause: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    pub(crate) fn boxed(id: u8, cause: Box<dyn core::error::Error>) -> Box<dyn core::error::Error> {
         Box::new(SyncReadError { id, cause })
     }
 }
@@ -1124,8 +1135,8 @@ impl fmt::Display for SyncReadError {
     }
 }
 
-impl std::error::Error for SyncReadError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for SyncReadError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         Some(self.cause.as_ref())
     }
 }
@@ -1136,6 +1147,7 @@ impl std::error::Error for SyncReadError {
 /// [`io::Error`] of kind [`InvalidData`](io::ErrorKind::InvalidData), whose message is
 /// this error's (`expected 2 bytes, got 0 (no error)`), so a caller matching on the kind
 /// or on the text is not affected. [`ResponseSizeError::from_error`] takes it out again.
+/// Without `std` there is no `io::Error`: the reads return it directly.
 ///
 /// `status` is the error field of the status packet that arrived. A motor that answers a
 /// read with an error and no data has it there, as a value and not only as text.
@@ -1181,15 +1193,27 @@ impl ResponseSizeError {
     /// The `ResponseSizeError` that `error` carries, or `None` when the read failed for
     /// another reason.
     ///
-    /// It is looked for where the reads put it: inside the `io::Error` they return and,
-    /// for a sync read, inside the cause of the [`SyncReadError`] naming the motor.
-    pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+    /// It is looked for where the reads put it: inside the `io::Error` they return (the
+    /// error itself without `std`) and, for a sync read, inside the cause of the
+    /// [`SyncReadError`] naming the motor.
+    pub fn from_error(error: &(dyn core::error::Error + 'static)) -> Option<Self> {
         let cause = match error.downcast_ref::<SyncReadError>() {
             Some(sync_read_error) => sync_read_error.cause.as_ref(),
             None => error,
         };
-        let io_error = cause.downcast_ref::<io::Error>()?;
-        io_error.get_ref()?.downcast_ref::<Self>().copied()
+        #[cfg(feature = "std")]
+        if let Some(io_error) = cause.downcast_ref::<io::Error>() {
+            return io_error.get_ref()?.downcast_ref::<Self>().copied();
+        }
+        cause.downcast_ref::<Self>().copied()
+    }
+
+    /// This error as the reads return it.
+    fn boxed(self) -> Box<dyn core::error::Error> {
+        #[cfg(feature = "std")]
+        return Box::new(io::Error::new(io::ErrorKind::InvalidData, self));
+        #[cfg(not(feature = "std"))]
+        Box::new(self)
     }
 }
 
@@ -1203,9 +1227,9 @@ impl fmt::Display for ResponseSizeError {
     }
 }
 
-impl std::error::Error for ResponseSizeError {}
+impl core::error::Error for ResponseSizeError {}
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
     use crate::fake_port::FakePort;
