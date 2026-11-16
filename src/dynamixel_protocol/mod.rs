@@ -143,6 +143,7 @@ impl DynamixelProtocolHandler {
     /// The status packets of every id the protocol allows (6 bytes each on v1, 14 on v2),
     /// 3 ms of turn per id, and 16 ms for the latency timer of a USB serial adapter, which
     /// can hold a short answer that long before passing it on.
+    #[cfg(feature = "std")]
     pub fn broadcast_ping_window(&self, baudrate: u32) -> Duration {
         let (status_size, max_id) = match self.protocol {
             ProtocolKind::V1(_) => (6, v1::MAX_ID),
@@ -153,7 +154,6 @@ impl DynamixelProtocolHandler {
         Duration::from_micros(bits * 1_000_000 / u64::from(baudrate))
             + Duration::from_millis(3 * max_id + 16)
     }
-
 }
 
 /// The blocking API, over a [`Transport`].
@@ -694,7 +694,8 @@ fn status_packet_ids<P: Packet>(bytes: &[u8]) -> Vec<u8> {
     ids
 }
 
-/// The data of the status packet answering a read of `length` bytes.
+/// The data of the status packet answering a read of `length` bytes, `data` being its
+/// parameters and `error` its error field. Shared with the async API.
 ///
 /// A motor answers a read with the bytes it was asked for. A status packet with any other
 /// number of them is not that answer, however right its id and checksum: the answer to an
@@ -702,14 +703,12 @@ fn status_packet_ids<P: Packet>(bytes: &[u8]) -> Vec<u8> {
 /// alone. Handing it on would have the caller decode a value the register never held, so
 /// it is an error: a [`ResponseSizeError`], which says what arrived and keeps the motor's
 /// error field (with `std`, inside an `io::Error` of kind `InvalidData`).
-#[cfg(feature = "std")]
-fn read_data<P: Packet>(sp: &dyn StatusPacket<P>, length: u8) -> Result<Vec<u8>> {
-    let data = sp.params();
+pub(crate) fn read_data(data: &[u8], error: u8, length: u8) -> crate::Result<Vec<u8>> {
     if data.len() != usize::from(length) {
         return Err(ResponseSizeError {
             expected: usize::from(length),
             got: data.len(),
-            status: StatusError::new(sp.error_byte()),
+            status: StatusError::new(error),
         }
         .boxed());
     }
@@ -787,7 +786,7 @@ trait Protocol<P: Packet> {
     ) -> Result<Vec<u8>> {
         self.send_instruction_packet(port, P::read_packet(id, addr, length).as_ref())?;
         let sp = self.read_status_packet(port, id)?;
-        read_data(sp.as_ref(), length)
+        read_data(sp.params(), sp.error_byte(), length)
     }
     fn write(
         &self,
@@ -809,7 +808,10 @@ trait Protocol<P: Packet> {
     ) -> Result<(Vec<u8>, u8)> {
         self.send_instruction_packet(port, P::read_packet(id, addr, length).as_ref())?;
         let sp = self.read_status_packet(port, id)?;
-        Ok((read_data(sp.as_ref(), length)?, sp.error_byte()))
+        Ok((
+            read_data(sp.params(), sp.error_byte(), length)?,
+            sp.error_byte(),
+        ))
     }
 
     fn write_with_error(
@@ -847,7 +849,7 @@ trait Protocol<P: Packet> {
         for &id in ids {
             let data = self
                 .read_status_packet(port, id)
-                .and_then(|sp| read_data(sp.as_ref(), length))
+                .and_then(|sp| read_data(sp.params(), sp.error_byte(), length))
                 .map_err(|cause| SyncReadError::boxed(id, cause))?;
             result.push(data);
         }
@@ -865,7 +867,12 @@ trait Protocol<P: Packet> {
         for &id in ids {
             let answer = self
                 .read_status_packet(port, id)
-                .and_then(|sp| Ok((read_data(sp.as_ref(), length)?, sp.error_byte())))
+                .and_then(|sp| {
+                    Ok((
+                        read_data(sp.params(), sp.error_byte(), length)?,
+                        sp.error_byte(),
+                    ))
+                })
                 .map_err(|cause| SyncReadError::boxed(id, cause))?;
             result.push(answer);
         }

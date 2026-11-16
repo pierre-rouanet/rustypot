@@ -271,6 +271,7 @@ pub(crate) enum InstructionKindV1 {
     Reboot,
     /// Feetech RESET: zero the turn count the servo keeps past its encoder's zero. A
     /// Feetech extension of protocol v1; Dynamixel v1 servos (AX, MX) have no 0x0A.
+    #[cfg_attr(not(feature = "std"), allow(dead_code))]
     ResetTurnCount,
     SyncWrite,
     SyncRead,

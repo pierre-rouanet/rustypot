@@ -7,8 +7,10 @@ use crate::Result;
 pub trait Packet {
     const HEADER_SIZE: usize;
     /// The id every motor listens to.
+    #[cfg_attr(not(feature = "std"), allow(dead_code))]
     const BROADCAST_ID: u8;
     /// Where a status packet carries the id of the motor that sent it.
+    #[cfg_attr(not(feature = "std"), allow(dead_code))]
     const ID_POSITION: usize;
     type ErrorKind: Debug;
     type InstructionKind: Debug;
@@ -20,6 +22,7 @@ pub trait Packet {
     /// The instruction that zeroes the turn count a servo keeps past its encoder's zero:
     /// Feetech's RESET (0x0A) on protocol v1, Dynamixel's Clear (0x10, Clear Multi-Turn)
     /// on protocol v2.
+    #[cfg_attr(not(feature = "std"), allow(dead_code))]
     fn reset_turn_count_packet(id: u8) -> Box<dyn InstructionPacket<Self>>;
     fn factory_reset_packet(
         id: u8,

@@ -106,9 +106,11 @@ pub mod transport;
 pub use transport::Transport;
 #[cfg(test)]
 mod fake_port;
+#[cfg(feature = "std")]
+pub use dynamixel_protocol::DynamixelProtocolHandler;
 pub use dynamixel_protocol::{
-    CommunicationErrorKind, DynamixelErrorV1, DynamixelProtocolHandler, ResponseSizeError,
-    StatusError, StatusPacketError, SyncReadError, CLEAR_TIMEOUT,
+    CommunicationErrorKind, DynamixelErrorV1, ResponseSizeError, StatusError, StatusPacketError,
+    SyncReadError, CLEAR_TIMEOUT,
 };
 
 type Result<T> = core::result::Result<T, alloc::boxed::Box<dyn core::error::Error>>;
