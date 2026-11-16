@@ -1,5 +1,11 @@
 ## Unreleased
 
+- `Transport`: the protocol now runs over any byte link, not only a `serialport` port
+  (first step of #73). Every `serialport::SerialPort` is a `Transport`, so existing
+  `serial_port.as_mut()` calls are unchanged. The protocol handler, the per-register
+  functions and `ServoDefinition` take `&mut (impl Transport + ?Sized)`; controllers gain
+  `with_transport` and `Bus` gains `from_transport`, both taking a
+  `Box<dyn Transport + Send>`.
 - A status packet from another motor than the one asked says so on both protocols:
   `Incorrect id (11 instead of 10)`, the motor that answered, then the one asked. Protocol
   v1 reported a bare `Parsing error`, and protocol v2 gave the two ids the other way
