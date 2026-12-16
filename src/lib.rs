@@ -100,6 +100,7 @@ pub mod servo;
 #[cfg(feature = "async")]
 pub mod asynch;
 mod dynamixel_protocol;
+mod link;
 #[cfg(feature = "std")]
 pub mod transport;
 #[cfg(feature = "std")]
