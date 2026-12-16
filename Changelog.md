@@ -11,6 +11,8 @@
   `signal-hook` and `env_logger` became dev-dependencies, and the unused `num_enum` and
   `proc-macro2` were dropped. The blocking `DynamixelProtocolHandler` is exported only
   with `std`.
+  **Breaking** for a dependency with `default-features = false`, which had no effect
+  before: add `features = ["std"]` to keep the blocking API.
 - Async API (feature `async`, with or without `std`): `rustypot::asynch` has the
   `AsyncTransport` trait, `EmbeddedIoTransport` (any `embedded-io-async` serial port and
   `embedded-hal-async` delay, e.g. an embassy UART) and an async
