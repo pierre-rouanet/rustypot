@@ -3,6 +3,8 @@
 //! See <https://emanual.robotis.com/docs/en/dxl/x/xl320/> for details.
 
 use crate::generate_servo;
+#[allow(unused_imports)]
+use crate::prelude::*;
 
 generate_servo!(
     XL320, v2,
@@ -40,12 +42,13 @@ generate_servo!(
     reg: (hardware_error_status, r, 50, u8, None),
     reg: (punch, rw, 51, u16, None),
 );
+#[cfg(feature = "std")]
 /// Sync read present_position, present_speed and present_load in one message
 ///
 /// reg_read_only!(present_position_speed_load, 36, (i16, u16, u16))
 pub fn sync_read_present_position_speed_load(
     dph: &crate::DynamixelProtocolHandler,
-    serial_port: &mut dyn serialport::SerialPort,
+    serial_port: &mut (impl crate::Transport + ?Sized),
     ids: &[u8],
 ) -> crate::Result<Vec<(i16, u16, u16)>> {
     let val = dph.sync_read(serial_port, ids, 37, 2 + 2 + 2)?;
@@ -65,6 +68,8 @@ pub fn sync_read_present_position_speed_load(
 
 /// Unit conversion for XL-320 motors
 pub mod conv {
+    #[allow(unused_imports)]
+    use crate::prelude::*;
     /// Dynamixel angular position to radians
     ///
     /// Works in joint and multi-turn mode

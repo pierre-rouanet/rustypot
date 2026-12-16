@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::prelude::*;
 pub trait Conversion {
     type RegisterType;
     type UsiType;
@@ -21,6 +23,35 @@ impl Conversion for bool {
         }
     }
 }
+
+/// `round`, which `core` does not have: to the nearest integer, halves away from zero, as
+/// `std`'s. Only for values that fit an `i64`, which any register value does; with `std`
+/// the float's own method is the one called.
+#[cfg(any(not(feature = "std"), test))]
+pub(crate) trait Round {
+    fn round(self) -> Self;
+}
+
+#[cfg(any(not(feature = "std"), test))]
+macro_rules! impl_round {
+    ($($float:ty),*) => {$(
+        impl Round for $float {
+            fn round(self) -> Self {
+                let whole = self as i64 as $float;
+                let rest = self - whole;
+                if rest >= 0.5 {
+                    whole + 1.0
+                } else if rest <= -0.5 {
+                    whole - 1.0
+                } else {
+                    whole
+                }
+            }
+        }
+    )*};
+}
+#[cfg(any(not(feature = "std"), test))]
+impl_round!(f32, f64);
 
 #[cfg(test)]
 mod tests {
@@ -290,5 +321,19 @@ mod tests {
         use dynamixel::xl330::conv::temperature_to_dxl;
         assert_eq!(temperature_to_dxl(41.4), 41);
         assert_eq!(temperature_to_dxl(41.7), 42);
+    }
+
+    #[test]
+    fn rounding_without_std_is_the_one_of_std() {
+        use super::Round;
+
+        let halves = (-8200..8200).map(|n| f64::from(n) / 2.0);
+        let others = (-40_000..40_000).map(|n| f64::from(n) * 0.1137);
+        let edges = [0.499_999_999_999_999_94, -0.499_999_999_999_999_94];
+        for value in halves.chain(others).chain(edges) {
+            assert_eq!(Round::round(value), f64::round(value), "{value}");
+            let value = value as f32;
+            assert_eq!(Round::round(value), f32::round(value), "{value}");
+        }
     }
 }
