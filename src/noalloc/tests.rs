@@ -1,6 +1,10 @@
 //! The controllers without a heap against the ones with: the same calls, the same answers
 //! from the bus, and the two must send the same bytes and give the same values.
 
+use core::time::Duration;
+
+use rustypot_core::{v1, v2};
+
 use super::*;
 use crate::fake_port::FakePort;
 use crate::servo::dynamixel::{mx, xl330};

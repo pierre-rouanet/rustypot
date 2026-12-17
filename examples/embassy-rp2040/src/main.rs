@@ -1,4 +1,5 @@
-//! Drive Dynamixel XL330s from a Raspberry Pi Pico with rustypot's async API.
+//! Drive Dynamixel XL330s from a Raspberry Pi Pico with rustypot's async API,
+//! without a heap.
 //!
 //! Wiring (3.3 V logic, through a half-duplex buffer such as a 74LVC2G241 to the
 //! Dynamixel TTL data line):
@@ -22,8 +23,6 @@
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
 use core::time::Duration as CoreDuration;
 
 use defmt::{info, warn, Display2Format};
@@ -33,7 +32,6 @@ use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::UART0;
 use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart, Config};
 use embassy_time::{Delay, Duration, Ticker};
-use embedded_alloc::LlffHeap as Heap;
 use rustypot::asynch::{EmbeddedIoTransport, HalfDuplex};
 use rustypot::servo::dynamixel::xl330;
 use static_cell::StaticCell;
@@ -50,18 +48,8 @@ bind_interrupts!(struct Irqs {
     UART0_IRQ => BufferedInterruptHandler<UART0>;
 });
 
-#[global_allocator]
-static HEAP: Heap = Heap::empty();
-
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    {
-        const HEAP_SIZE: usize = 16 * 1024;
-        static mut HEAP_MEM: [u8; HEAP_SIZE] = [0; HEAP_SIZE];
-        // SAFETY: called once, before anything allocates.
-        unsafe { HEAP.init(core::ptr::addr_of_mut!(HEAP_MEM) as usize, HEAP_SIZE) }
-    }
-
     let p = embassy_rp::init(Default::default());
 
     static TX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
@@ -117,7 +105,7 @@ async fn main(_spawner: Spawner) {
         } else {
             -SWING
         };
-        let goals: alloc::vec::Vec<f64> = center.iter().map(|c| c + side).collect();
+        let goals = center.map(|c| c + side);
         if let Err(e) = motors.sync_write_goal_position(&IDS, &goals).await {
             warn!("goal: {}", Display2Format(&e));
         }

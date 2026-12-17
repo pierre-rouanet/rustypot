@@ -3,11 +3,12 @@
 //! It mirrors the blocking [`crate::DynamixelProtocolHandler`] call for call, as
 //! `async fn`s, and needs neither `std` nor a particular executor: it runs on embassy
 //! as well as on tokio. Both APIs run the same exchanges, built on
-//! [`rustypot_core`]; the blocking one drives them over its serial port. Each servo module has an `asynch` module on top of it with the
-//! typed register functions and a controller, e.g.
-//! [`xl330::asynch`](crate::servo::dynamixel::xl330::asynch).
+//! [`rustypot_core`]; the blocking one drives them over its serial port. Each servo module
+//! has an `asynch` module with a controller, whose typed register methods need no heap,
+//! e.g. [`xl330::asynch`](crate::servo::dynamixel::xl330::asynch).
 //!
-//! Register access by name through a [`ServoDefinition`](crate::servo::ServoDefinition),
+//! The raw instructions of [`DynamixelProtocolHandler`] need the `alloc` feature, and the
+//! adapters over embedded-hal links the `async` one. Register access by name through a [`ServoDefinition`](crate::servo::ServoDefinition),
 //! scanning and motor setup live in [`definition`]. What stays blocking-only is
 //! [`Bus`](crate::bus::Bus).
 //!
@@ -23,17 +24,20 @@
 
 #[cfg(feature = "alloc")]
 pub mod definition;
+#[cfg(feature = "async")]
 mod embedded;
+#[cfg(feature = "async")]
 mod half_duplex;
 
 pub use crate::link::{AsyncTransport, TransportError};
+pub use crate::noalloc::{Error, ErrorKind};
+#[cfg(feature = "async")]
 pub use embedded::EmbeddedIoTransport;
+#[cfg(feature = "async")]
 pub use half_duplex::HalfDuplex;
 
-#[cfg(feature = "alloc")]
 use core::time::Duration;
 
-#[cfg(feature = "alloc")]
 use crate::dynamixel_protocol;
 #[cfg(feature = "alloc")]
 #[allow(unused_imports)]
@@ -41,7 +45,6 @@ use crate::prelude::*;
 #[cfg(feature = "alloc")]
 use crate::{Result, StatusError};
 
-#[cfg(feature = "alloc")]
 /// Raw Dynamixel communication (protocol v1 or v2), over an [`AsyncTransport`].
 ///
 /// The async counterpart of [`crate::DynamixelProtocolHandler`]: the same settings,
@@ -49,7 +52,6 @@ use crate::{Result, StatusError};
 #[derive(Debug, Clone)]
 pub struct DynamixelProtocolHandler(pub(crate) dynamixel_protocol::DynamixelProtocolHandler);
 
-#[cfg(feature = "alloc")]
 impl DynamixelProtocolHandler {
     /// A protocol v1 handler.
     pub fn v1() -> Self {
@@ -106,7 +108,11 @@ impl DynamixelProtocolHandler {
     pub fn broadcast_ping_window(&self, baudrate: u32) -> Duration {
         self.0.broadcast_ping_window(baudrate)
     }
+}
 
+/// The raw instructions, with their data in `Vec`s.
+#[cfg(feature = "alloc")]
+impl DynamixelProtocolHandler {
     /// Ping motor `id`: whether it answered.
     pub async fn ping(&self, port: &mut impl AsyncTransport, id: u8) -> Result<bool> {
         self.0.ping_async(port, id).await
@@ -275,5 +281,5 @@ impl DynamixelProtocolHandler {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "async", feature = "alloc"))]
 mod tests;

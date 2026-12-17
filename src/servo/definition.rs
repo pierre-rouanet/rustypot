@@ -16,13 +16,11 @@ use crate::Transport;
 use crate::prelude::*;
 #[cfg(feature = "std")]
 use crate::servo::scan_timeout;
-#[cfg(any(feature = "std", feature = "async"))]
 use crate::servo::{RegisterError, WordOrder};
 use crate::servo::{RegisterInfo, ServoInfo};
 #[cfg(feature = "std")]
 use crate::DynamixelProtocolHandler;
 use crate::{DynamixelErrorV1, StatusError};
-#[cfg(any(feature = "std", feature = "async"))]
 use crate::{Result, StatusPacketError};
 
 /// A servo definition as a value: its name, the protocol it speaks, what it states
@@ -75,7 +73,6 @@ impl ServoDefinition {
     }
 
     /// `Ok` unless `status`, the answer of motor `id`, refuses the instruction.
-    #[cfg(any(feature = "std", feature = "async"))]
     pub(crate) fn check_status(&self, id: u8, status: StatusError) -> Result<()> {
         if self.refuses(status) {
             Err(Box::new(StatusPacketError { id, status }))
@@ -86,7 +83,6 @@ impl ServoDefinition {
 }
 
 /// What the blocking and the async register access share: nothing here touches the bus.
-#[cfg(any(feature = "std", feature = "async"))]
 impl ServoDefinition {
     pub(crate) fn named(&self, name: &str) -> Result<RegisterInfo> {
         Ok(self
@@ -423,7 +419,6 @@ impl ServoDefinition {
     }
 }
 
-#[cfg(any(feature = "std", feature = "async"))]
 /// Register `name` of each motor, which one instruction can only reach if it sits at the
 /// same address and size on all of them, through a handler of protocol `version`.
 pub(crate) fn resolve(
@@ -445,14 +440,12 @@ pub(crate) fn resolve(
     Ok(regs)
 }
 
-#[cfg(any(feature = "std", feature = "async"))]
 pub(crate) fn answer_sync_read(motors: &[(u8, ServoDefinition)]) -> bool {
     motors
         .iter()
         .all(|(_, definition)| definition.info.supports_sync_read)
 }
 
-#[cfg(any(feature = "std", feature = "async"))]
 pub(crate) fn ids(motors: &[(u8, ServoDefinition)]) -> Vec<u8> {
     motors.iter().map(|&(id, _)| id).collect()
 }
@@ -530,7 +523,6 @@ pub fn sync_write_register(
     }
 }
 
-#[cfg(any(feature = "std", feature = "async"))]
 /// A Sync Write ready to go: every check done and every value encoded, so sending it
 /// can only fail on the bus.
 pub(crate) struct SyncWrite {
@@ -539,7 +531,6 @@ pub(crate) struct SyncWrite {
     pub(crate) data: Vec<Vec<u8>>,
 }
 
-#[cfg(any(feature = "std", feature = "async"))]
 impl SyncWrite {
     /// The Sync Write that puts `values` in register `name` of `motors`, or `None` when
     /// there is no motor. Fails with a [`RegisterError`], and sends nothing.

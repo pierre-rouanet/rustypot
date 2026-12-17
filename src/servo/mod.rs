@@ -5,11 +5,9 @@ pub mod conversion;
 pub mod definition;
 pub mod info;
 
-#[cfg(all(feature = "async", feature = "alloc"))]
 pub(crate) mod async_macro;
 pub mod dynamixel;
 pub mod feetech;
-#[cfg(feature = "alloc")]
 pub mod orbita;
 pub(crate) mod servo_macro;
 

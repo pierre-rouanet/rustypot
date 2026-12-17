@@ -322,13 +322,7 @@ macro_rules! generate_servo {
             $crate::generate_reg_access!($servo_name, $reg_name, $reg_access, $reg_addr, $reg_type, $conv);
         )*
 
-        #[cfg(all(feature = "async", feature = "alloc"))]
         $crate::generate_servo_async!(
-            $servo_name, $protocol,
-            $(($reg_name, $reg_access, $reg_addr, $reg_type, $conv)),+
-        );
-
-        $crate::generate_servo_noalloc!(
             $servo_name, $protocol,
             $(($reg_name, $reg_access, $reg_addr, $reg_type, $conv)),+
         );

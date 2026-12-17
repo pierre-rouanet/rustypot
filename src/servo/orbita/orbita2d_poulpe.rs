@@ -100,12 +100,7 @@ impl MotorValue<f32> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 8] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.motor_a.to_le_bytes());
-        bytes.extend_from_slice(&self.motor_b.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([self.motor_a.to_le_bytes(), self.motor_b.to_le_bytes()])
     }
 }
 
@@ -117,12 +112,7 @@ impl MotorValue<u32> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 8] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.motor_a.to_le_bytes());
-        bytes.extend_from_slice(&self.motor_b.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([self.motor_a.to_le_bytes(), self.motor_b.to_le_bytes()])
     }
 }
 
@@ -134,12 +124,7 @@ impl MotorValue<i32> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 8] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.motor_a.to_le_bytes());
-        bytes.extend_from_slice(&self.motor_b.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([self.motor_a.to_le_bytes(), self.motor_b.to_le_bytes()])
     }
 }
 
@@ -151,12 +136,7 @@ impl MotorValue<i16> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 4] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.motor_a.to_le_bytes());
-        bytes.extend_from_slice(&self.motor_b.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([self.motor_a.to_le_bytes(), self.motor_b.to_le_bytes()])
     }
 }
 
@@ -168,12 +148,7 @@ impl MotorValue<u16> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 4] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.motor_a.to_le_bytes());
-        bytes.extend_from_slice(&self.motor_b.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([self.motor_a.to_le_bytes(), self.motor_b.to_le_bytes()])
     }
 }
 
@@ -185,12 +160,7 @@ impl MotorValue<bool> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 2] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&[self.motor_a as u8]);
-        bytes.extend_from_slice(&[self.motor_b as u8]);
-
-        bytes.try_into().unwrap()
+        super::concat([[self.motor_a as u8], [self.motor_b as u8]])
     }
 }
 
@@ -202,12 +172,7 @@ impl MotorValue<Pid> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 8] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.motor_a.to_le_bytes());
-        bytes.extend_from_slice(&self.motor_b.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([self.motor_a.to_le_bytes(), self.motor_b.to_le_bytes()])
     }
 }
 
@@ -219,12 +184,7 @@ impl Pid {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 4] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.p.to_le_bytes());
-        bytes.extend_from_slice(&self.i.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([self.p.to_le_bytes(), self.i.to_le_bytes()])
     }
 }
 

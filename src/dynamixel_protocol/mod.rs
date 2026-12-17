@@ -1,8 +1,11 @@
 #[cfg(feature = "std")]
 mod blocking;
-mod exchange;
+#[cfg(feature = "alloc")]
+mod boxed;
+pub(crate) mod exchange;
 
 pub(crate) mod v1;
+#[cfg(feature = "alloc")]
 pub use v1::DynamixelErrorV1;
 use v1::V1;
 
@@ -142,7 +145,6 @@ impl DynamixelProtocolHandler {
     /// The status packets of every id the protocol allows (6 bytes each on v1, 14 on v2),
     /// 3 ms of turn per id, and 16 ms for the latency timer of a USB serial adapter, which
     /// can hold a short answer that long before passing it on.
-    #[cfg(any(feature = "std", feature = "async"))]
     pub fn broadcast_ping_window(&self, baudrate: u32) -> Duration {
         let (status_size, max_id) = match self.protocol {
             ProtocolKind::V1(_) => (6, v1::MAX_ID),
@@ -559,12 +561,15 @@ impl DynamixelProtocolHandler {
     }
 }
 
-use core::{fmt, time::Duration};
+#[cfg(feature = "alloc")]
+use core::fmt;
+use core::time::Duration;
 #[cfg(feature = "std")]
 use std::io;
 
 #[allow(unused_imports)]
 use crate::prelude::*;
+#[cfg(feature = "alloc")]
 use crate::StatusError;
 
 /// How long a protocol v2 servo is given to answer Clear (0x10), as the DynamixelSDK
@@ -574,12 +579,14 @@ pub const CLEAR_TIMEOUT: Duration = Duration::from_secs(10);
 /// A motor answered, and its status packet says it refused the instruction (see
 /// [`ServoDefinition::refuses`](crate::servo::ServoDefinition::refuses)): what it was asked
 /// to do did not happen. The status is kept raw, as in [`StatusError`].
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatusPacketError {
     pub id: u8,
     pub status: StatusError,
 }
 
+#[cfg(feature = "alloc")]
 impl fmt::Display for StatusPacketError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
@@ -590,9 +597,11 @@ impl fmt::Display for StatusPacketError {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::error::Error for StatusPacketError {}
 
 /// Dynamixel Communication Error
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy)]
 pub enum CommunicationErrorKind {
     /// Incorrect checksum
@@ -610,6 +619,7 @@ pub enum CommunicationErrorKind {
     /// A register address the protocol cannot carry: protocol v1 addresses stop at 255.
     AddressOutOfRange(u16),
 }
+#[cfg(feature = "alloc")]
 impl fmt::Display for CommunicationErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -629,6 +639,7 @@ impl fmt::Display for CommunicationErrorKind {
         }
     }
 }
+#[cfg(feature = "alloc")]
 impl core::error::Error for CommunicationErrorKind {}
 
 /// A sync read that failed at one motor's answer: which motor, and why.
@@ -645,6 +656,7 @@ impl core::error::Error for CommunicationErrorKind {}
 /// first motor's block, so a read where nothing at all came back names the first motor.
 ///
 /// Errors are boxed, so callers reach this with `downcast_ref::<SyncReadError>()`.
+#[cfg(feature = "alloc")]
 #[derive(Debug)]
 pub struct SyncReadError {
     /// The motor whose answer failed.
@@ -653,6 +665,7 @@ pub struct SyncReadError {
     pub cause: Box<dyn core::error::Error>,
 }
 
+#[cfg(feature = "alloc")]
 impl SyncReadError {
     /// Boxed as the crate's errors are: as a `Box<Self>`, `?` would box it a second time and
     /// `downcast_ref` would no longer find it.
@@ -661,12 +674,14 @@ impl SyncReadError {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl fmt::Display for SyncReadError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "motor {}: {}", self.id, self.cause)
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::error::Error for SyncReadError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         Some(self.cause.as_ref())
@@ -710,6 +725,7 @@ impl core::error::Error for SyncReadError {
 ///     },
 /// }
 /// ```
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ResponseSizeError {
@@ -721,6 +737,7 @@ pub struct ResponseSizeError {
     pub status: StatusError,
 }
 
+#[cfg(feature = "alloc")]
 impl ResponseSizeError {
     /// The `ResponseSizeError` that `error` carries, or `None` when the read failed for
     /// another reason.
@@ -749,6 +766,7 @@ impl ResponseSizeError {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl fmt::Display for ResponseSizeError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
@@ -759,28 +777,8 @@ impl fmt::Display for ResponseSizeError {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::error::Error for ResponseSizeError {}
-
-/// The data of the status packet answering a read of `length` bytes, `data` being its
-/// parameters and `error` its error field.
-///
-/// A motor answers a read with the bytes it was asked for. A status packet with any other
-/// number of them is not that answer, however right its id and checksum: the answer to an
-/// earlier instruction arriving late, say, or a motor answering with its error field
-/// alone. Handing it on would have the caller decode a value the register never held, so
-/// it is an error: a [`ResponseSizeError`], which says what arrived and keeps the motor's
-/// error field (with `std`, inside an `io::Error` of kind `InvalidData`).
-pub(crate) fn read_data(data: &[u8], error: u8, length: u8) -> crate::Result<Vec<u8>> {
-    if data.len() != usize::from(length) {
-        return Err(ResponseSizeError {
-            expected: usize::from(length),
-            got: data.len(),
-            status: StatusError::new(error),
-        }
-        .boxed());
-    }
-    Ok(data.to_vec())
-}
 
 #[cfg(all(test, feature = "std"))]
 mod tests {

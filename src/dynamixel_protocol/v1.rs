@@ -7,6 +7,7 @@ use crate::prelude::*;
 /// The highest id a motor can take: everything below the broadcast id.
 pub(crate) const MAX_ID: u8 = rustypot_core::v1::MAX_ID;
 
+#[cfg(feature = "alloc")]
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum DynamixelErrorV1 {
     Instruction,
@@ -17,6 +18,7 @@ pub enum DynamixelErrorV1 {
     AngleLimit,
     InputVoltage,
 }
+#[cfg(feature = "alloc")]
 impl DynamixelErrorV1 {
     pub(crate) fn from_byte(error: u8) -> Vec<Self> {
         (0..7)
@@ -41,7 +43,7 @@ impl DynamixelErrorV1 {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct V1;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
 

@@ -7,7 +7,7 @@
   `with_transport` and `Bus` gains `from_transport`, both taking a
   `Box<dyn Transport + Send>`.
 - `no_std`: a new default `std` feature holds the blocking API (serial ports,
-  controllers, `Bus`, scanning). Without it the crate needs only `core` and `alloc`.
+  controllers, `Bus`, scanning). Without it the crate is `no_std`.
   `signal-hook` and `env_logger` became dev-dependencies, and the unused `num_enum` and
   `proc-macro2` were dropped. The blocking `DynamixelProtocolHandler` is exported only
   with `std`.
@@ -16,8 +16,8 @@
 - Async API (feature `async`, with or without `std`): `rustypot::asynch` has the
   `AsyncTransport` trait, `EmbeddedIoTransport` (any `embedded-io-async` serial port and
   `embedded-hal-async` delay, e.g. an embassy UART) and an async
-  `DynamixelProtocolHandler`; each servo module has an `asynch` module with async
-  per-register functions and a controller generic over its link. `Bus` is not in it
+  `DynamixelProtocolHandler`; each servo module has an `asynch` module with an async
+  controller generic over its link. `Bus` is not in it
   yet.
 - Async: register access by name, scanning and motor setup in
   `rustypot::asynch::definition` (`read_register`, `sync_read_register` over mixed
@@ -91,14 +91,14 @@
   position mode the valid range is 0 to 4095 and the servo refuses that write with a data
   limit error, so callers working near ±π in that mode should stay within range.
 
-- `noalloc`: the motor controllers without a heap, e.g.
-  `xl330::noalloc::Xl330Controller` (blocking) and `xl330::noalloc::asynch::Xl330Controller`.
-  The method names are those of the controllers that allocate; `Vec<T>` becomes `[T; N]`,
-  boxed errors become the `noalloc::Error` enum, and `sync_read_*_into` takes a slice of any
-  length. Not for the Orbitas. No scanning, access by name or `Bus`.
-- New `alloc` feature, implied by `std`, for everything that needs a heap. Without it the
-  crate does not link `alloc`. The async API needs `alloc` and `async`; `async` alone has
-  the links (`EmbeddedIoTransport`, `HalfDuplex`) for the `noalloc` controllers.
+- No heap needed: every exchange with the motors now works in a buffer it is given, and
+  all the APIs go through it. The new `alloc` feature, implied by `std`, adds what returns
+  `Vec`s; without it the crate does not link `alloc`.
+  - The typed methods of the async controllers (`xl330::asynch::Xl330Controller`...)
+    return arrays and the `noalloc::Error` enum. `sync_read_*` takes an array of ids,
+    `sync_read_*_into` a slice of any length. Scanning and registers by name need `alloc`.
+  - New blocking controllers without a heap (`xl330::noalloc::Xl330Controller`...).
+  - The `async` feature now only adds the adapters over embedded-hal links.
 
 ## Version 1.16.0
 

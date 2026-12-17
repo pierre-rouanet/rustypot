@@ -309,7 +309,6 @@ macro_rules! register_types {
 register_types!(Encoding::TwosComplement => i8, i16, i32, i64);
 register_types!(Encoding::Unsigned => u8, u16, u32, u64, f32, f64, bool);
 
-#[cfg(feature = "alloc")]
 // The Orbita definitions read and write whole structs; a sign is not a property of those.
 macro_rules! unsigned_generic_register_types {
     ($($t:ty),+ $(,)?) => {
@@ -319,17 +318,14 @@ macro_rules! unsigned_generic_register_types {
     };
 }
 
-#[cfg(feature = "alloc")]
 use crate::servo::orbita::{orbita2d_foc, orbita2d_poulpe, orbita3d_foc, orbita3d_poulpe};
 
-#[cfg(feature = "alloc")]
 register_types!(Encoding::Unsigned =>
     orbita2d_foc::MotorPositionSpeedLoad, orbita2d_foc::Pid,
     orbita2d_poulpe::MotorPositionSpeedLoad, orbita2d_poulpe::Pid,
     orbita3d_foc::DiskPositionSpeedLoad, orbita3d_foc::Pid,
     orbita3d_poulpe::MotorPositionSpeedLoad, orbita3d_poulpe::Pid,
 );
-#[cfg(feature = "alloc")]
 unsigned_generic_register_types!(
     orbita2d_foc::MotorValue<T>,
     orbita2d_foc::Vec3d<T>,

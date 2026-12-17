@@ -1,28 +1,14 @@
 //! The blocking API runs the exchanges of `exchange.rs` over its [`Transport`], through a
-//! link whose futures complete at once: [`block_on`] only ever polls each future once.
+//! link whose futures complete at once: [`block_on`] polls each exchange once.
 //! The errors of the port come out as the `io::Error`s they are, see [`run`].
 
 use core::future::Future;
-use core::pin::pin;
-use core::task::{Context, Poll, Waker};
 use std::io;
 use std::time::{Duration, Instant};
 
 use crate::link::{AsyncTransport, TransportError};
+use crate::noalloc::block_on;
 use crate::{Result, SyncReadError, Transport};
-
-/// Run `future`, which never waits: every await in it is on a [`BlockingLink`], whose IO
-/// is done by the time it returns.
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    match future
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()))
-    {
-        Poll::Ready(output) => output,
-        Poll::Pending => unreachable!("a blocking exchange never waits on a future"),
-    }
-}
 
 /// Run the exchange `future`, and report a failure of the port as an [`io::Error`], the
 /// type the blocking API has for it, where the exchanges say [`TransportError`]. The

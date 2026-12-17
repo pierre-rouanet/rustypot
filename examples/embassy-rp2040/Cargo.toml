@@ -10,14 +10,13 @@ description = "Drive Dynamixel servos from a Raspberry Pi Pico with rustypot's a
 [workspace]
 
 [dependencies]
-rustypot = { path = "../..", default-features = false, features = ["alloc", "async"] }
+rustypot = { path = "../..", default-features = false, features = ["async"] }
 
 embassy-rp = { version = "0.10", features = ["defmt", "rp2040", "time-driver", "critical-section-impl"] }
 embassy-executor = { version = "0.10", features = ["defmt", "platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
 embedded-hal = "1.0"
 embassy-futures = "0.1.2"
-embedded-alloc = { version = "0.7", features = ["llff"] }
 cortex-m-rt = "0.7"
 static_cell = "2"
 # Cortex-M0+ has no atomic compare-and-swap: emulate it with critical sections.
