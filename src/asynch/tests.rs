@@ -474,7 +474,7 @@ mod controllers {
         let positions = block_on(c.sync_read_present_position(&[3, 7, 4])).unwrap();
 
         assert_eq!(raw.unwrap(), [166, 2079, 1023]);
-        assert_eq!(positions, expected);
+        assert_eq!(expected, positions);
     }
 
     #[test]
@@ -504,8 +504,7 @@ mod controllers {
         let mut c = sts3215::asynch::Sts3215Controller::new(Link::new(vec![short]));
 
         let err = block_on(c.read_raw_present_position(1)).unwrap_err();
-        let err = crate::ResponseSizeError::from_error(err.as_ref()).unwrap();
-        assert_eq!((err.expected, err.got), (2, 1));
+        assert_eq!(err.to_string(), "expected 2 bytes, got 1 (no error)");
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub enum TransportError {
     /// The link failed, as an `embedded-io` error kind.
     Io(embedded_io::ErrorKind),
     /// The link failed, with its own error (an OS serial port error, say).
+    #[cfg(feature = "alloc")]
     Link(Box<dyn core::error::Error + Send + Sync>),
 }
 
@@ -26,6 +27,7 @@ impl fmt::Display for TransportError {
         match self {
             TransportError::TimedOut => write!(f, "Timeout error"),
             TransportError::Io(kind) => write!(f, "I/O error: {kind}"),
+            #[cfg(feature = "alloc")]
             TransportError::Link(e) => write!(f, "{e}"),
         }
     }
@@ -34,6 +36,7 @@ impl fmt::Display for TransportError {
 impl core::error::Error for TransportError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
+            #[cfg(feature = "alloc")]
             TransportError::Link(e) => Some(e.as_ref()),
             _ => None,
         }
@@ -103,6 +106,7 @@ pub trait AsyncTransport {
     /// The default reads until the line has been quiet for `window`, which can run past
     /// it while answers keep coming. A link with a clock should stop at `window` itself,
     /// as `asynch::EmbeddedIoTransport` does.
+    #[cfg(feature = "alloc")]
     async fn listen(
         &mut self,
         window: Duration,
@@ -145,6 +149,7 @@ impl<T: AsyncTransport + ?Sized> AsyncTransport for &mut T {
     fn set_timeout(&mut self, timeout: Duration) -> Result<(), TransportError> {
         T::set_timeout(self, timeout)
     }
+    #[cfg(feature = "alloc")]
     async fn listen(
         &mut self,
         window: Duration,

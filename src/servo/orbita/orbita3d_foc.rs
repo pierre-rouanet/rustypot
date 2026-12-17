@@ -99,13 +99,11 @@ impl DiskValue<f32> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 12] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.top.to_le_bytes());
-        bytes.extend_from_slice(&self.middle.to_le_bytes());
-        bytes.extend_from_slice(&self.bottom.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([
+            self.top.to_le_bytes(),
+            self.middle.to_le_bytes(),
+            self.bottom.to_le_bytes(),
+        ])
     }
 }
 
@@ -124,13 +122,11 @@ impl Vec3d<f32> {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 12] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.x.to_le_bytes());
-        bytes.extend_from_slice(&self.y.to_le_bytes());
-        bytes.extend_from_slice(&self.z.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([
+            self.x.to_le_bytes(),
+            self.y.to_le_bytes(),
+            self.z.to_le_bytes(),
+        ])
     }
 }
 
@@ -143,13 +139,11 @@ impl Pid {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 12] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.p.to_le_bytes());
-        bytes.extend_from_slice(&self.i.to_le_bytes());
-        bytes.extend_from_slice(&self.d.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([
+            self.p.to_le_bytes(),
+            self.i.to_le_bytes(),
+            self.d.to_le_bytes(),
+        ])
     }
 }
 
@@ -162,12 +156,10 @@ impl DiskPositionSpeedLoad {
         }
     }
     pub fn to_le_bytes(&self) -> [u8; 36] {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&self.position.to_le_bytes());
-        bytes.extend_from_slice(&self.speed.to_le_bytes());
-        bytes.extend_from_slice(&self.load.to_le_bytes());
-
-        bytes.try_into().unwrap()
+        super::concat([
+            self.position.to_le_bytes(),
+            self.speed.to_le_bytes(),
+            self.load.to_le_bytes(),
+        ])
     }
 }

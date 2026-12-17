@@ -7,8 +7,8 @@
 //! * Support for sync read and sync write operations, plus fast sync read (protocol v2)
 //! * Easy support for new type of motors (register definition through macros)
 //! * Pure Rust
-//! * `no_std` (with `alloc`) when the default `std` feature is off, with an async API
-//!   (feature `async`) that runs on embassy
+//! * `no_std` when the default `std` feature is off, without a heap (see [`noalloc`]) when
+//!   `alloc` is off too, with an async API that runs on embassy
 //!
 //! ## APIs
 //!
@@ -17,10 +17,10 @@
 //! * `Controller`: one per servo model, with a typed accessor for each register. Simpler and cleaner API but it takes full ownership of the io (it can still be shared if wrapped with a mutex for instance).
 //! * [`bus::Bus`] and [`servo::ServoDefinition`]: a higher-level, family-agnostic API, designed mostly for the [LeRobot](https://github.com/huggingface/lerobot) library. Motors of several models and of both protocols on one port, registers by name, the facts about each servo, finding and setting up motors, and the torque of a whole bus. Some of its choices are LeRobot conventions rather than vendor rules; the controllers stay the per-servo API underneath.
 //!
-//! With the `async` feature, [`asynch`] and each servo's `asynch` module offer the
-//! protocol handler, the per-register functions and the controllers as `async fn`s, over
-//! any [`asynch::AsyncTransport`] -- for instance an embassy UART through
-//! [`asynch::EmbeddedIoTransport`].
+//! Without a heap, each servo has an async controller in its `asynch` module and a blocking
+//! one in its `noalloc` module, over any [`asynch::AsyncTransport`] -- for instance an
+//! embassy UART through `asynch::EmbeddedIoTransport` (feature `async`). Every API runs the
+//! same exchanges.
 //!
 //! See the examples below for usage.
 //!
@@ -65,13 +65,8 @@
 //! ```
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
-// Without `std` or `async` nothing talks to a bus: the register conversions and some
-// imports only the IO code uses are left unused, and that is expected.
-#![cfg_attr(
-    not(any(feature = "std", feature = "async")),
-    allow(unused_imports, dead_code)
-)]
 
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
 /// What `std`'s prelude brings and `core`'s does not, for the modules that build without
@@ -79,6 +74,7 @@ extern crate alloc;
 /// invokes `generate_servo!` imports it.
 #[allow(unused_imports)]
 pub(crate) mod prelude {
+    #[cfg(feature = "alloc")]
     pub(crate) use alloc::{
         borrow::ToOwned,
         boxed::Box,
@@ -97,10 +93,11 @@ pub(crate) mod prelude {
 pub mod bus;
 pub mod servo;
 
-#[cfg(feature = "async")]
 pub mod asynch;
 mod dynamixel_protocol;
 mod link;
+pub mod noalloc;
+mod status;
 #[cfg(feature = "std")]
 pub mod transport;
 #[cfg(feature = "std")]
@@ -109,11 +106,15 @@ pub use transport::Transport;
 mod fake_port;
 #[cfg(feature = "std")]
 pub use dynamixel_protocol::DynamixelProtocolHandler;
+pub use dynamixel_protocol::CLEAR_TIMEOUT;
+#[cfg(feature = "alloc")]
 pub use dynamixel_protocol::{
-    CommunicationErrorKind, DynamixelErrorV1, ResponseSizeError, StatusError, StatusPacketError,
-    SyncReadError, CLEAR_TIMEOUT,
+    CommunicationErrorKind, DynamixelErrorV1, ResponseSizeError, StatusPacketError, SyncReadError,
 };
 
+pub use status::StatusError;
+
+#[cfg(feature = "alloc")]
 type Result<T> = core::result::Result<T, alloc::boxed::Box<dyn core::error::Error>>;
 
 #[cfg(feature = "python")]

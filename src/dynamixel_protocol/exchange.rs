@@ -1,505 +1,498 @@
-//! Every exchange with the motors, written once.
+//! Every exchange with the motors, written once, and without a heap.
 //!
-//! The async API calls these directly. The blocking API runs them through `block_on` over a
-//! link whose futures complete at once (see `blocking.rs`), so both send the same bytes,
-//! read the same way and fail the same way. Packets are built and parsed by
-//! [`rustypot_core`].
+//! All the APIs end here: the controllers without a heap call it directly; the ones that
+//! return `Vec`s and boxed errors go through `boxed.rs`, and the blocking ones drive it
+//! with [`block_on`](crate::noalloc::block_on). So they all send the same bytes, read the
+//! same way and fail the same way. Packets are built and parsed by [`rustypot_core`].
 
 use core::time::Duration;
 
-use rustypot_core::{v1, v2, Error as CoreError};
+use rustypot_core::{v1, v2, Error as PacketError};
 
-use super::{
-    read_data, CommunicationErrorKind, DynamixelProtocolHandler, ProtocolKind, StatusError,
-    SyncReadError, CLEAR_TIMEOUT,
-};
+use super::{DynamixelProtocolHandler, ProtocolKind, CLEAR_TIMEOUT};
 use crate::link::{AsyncTransport, TransportError};
+use crate::noalloc::{Error, ErrorKind};
 #[allow(unused_imports)]
 use crate::prelude::*;
-use crate::Result;
+use crate::StatusError;
 
-/// A packet that does not encode or decode, as rustypot reports it.
-pub(crate) fn communication_error(e: CoreError) -> Box<dyn core::error::Error> {
-    Box::new(match e {
-        CoreError::Checksum => CommunicationErrorKind::ChecksumError,
-        CoreError::IncorrectId { expected, got } => {
-            CommunicationErrorKind::IncorrectId(expected, got)
-        }
-        CoreError::AddressOutOfRange(addr) => CommunicationErrorKind::AddressOutOfRange(addr),
-        // What a read that stopped waiting leaves.
-        CoreError::Truncated => CommunicationErrorKind::TimeoutError,
-        CoreError::Parsing | CoreError::BufferTooSmall | CoreError::TooLong => {
-            CommunicationErrorKind::ParsingError
-        }
-    })
+type Result<T> = core::result::Result<T, Error>;
+
+/// Where a packet is built, then its answer read.
+pub(crate) trait Buffer {
+    /// At least `n` bytes, or `BufferTooSmall`.
+    fn at_least(&mut self, n: usize) -> core::result::Result<&mut [u8], PacketError>;
 }
 
-/// The packet `encode` writes, in a buffer grown until it fits.
-fn packet(
-    mut encode: impl FnMut(&mut [u8]) -> core::result::Result<usize, CoreError>,
-) -> Result<Vec<u8>> {
-    let mut size = 256;
+impl<const N: usize> Buffer for [u8; N] {
+    fn at_least(&mut self, n: usize) -> core::result::Result<&mut [u8], PacketError> {
+        if n > N {
+            return Err(PacketError::BufferTooSmall);
+        }
+        Ok(self)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Buffer for Vec<u8> {
+    fn at_least(&mut self, n: usize) -> core::result::Result<&mut [u8], PacketError> {
+        // A v2 packet is at most 64 KiB, stuffed.
+        if n > 1 << 18 {
+            return Err(PacketError::BufferTooSmall);
+        }
+        if self.len() < n {
+            self.resize(n.max(256), 0);
+        }
+        Ok(self)
+    }
+}
+
+/// Build a packet with `write`, in a buffer grown until it fits if it can grow.
+fn encode(
+    buf: &mut impl Buffer,
+    mut write: impl FnMut(&mut [u8]) -> core::result::Result<usize, PacketError>,
+) -> Result<usize> {
+    let mut size = 0;
     loop {
-        let mut buf = vec![0u8; size];
-        match encode(&mut buf) {
-            Ok(n) => {
-                buf.truncate(n);
-                return Ok(buf);
-            }
-            // A v2 packet is at most 64 KiB, stuffed.
-            Err(CoreError::BufferTooSmall) if size < 1 << 18 => size *= 4,
-            Err(e) => return Err(communication_error(e)),
+        let bytes = buf.at_least(size)?;
+        size = (bytes.len() * 4).max(1);
+        match write(bytes) {
+            Err(PacketError::BufferTooSmall) => {}
+            res => return Ok(res?),
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Proto {
+pub(super) enum Proto {
     V1,
     V2,
 }
 
 impl Proto {
-    fn header_size(self) -> usize {
+    pub(super) fn header_size(self) -> usize {
         match self {
             Proto::V1 => v1::HEADER_SIZE,
             Proto::V2 => v2::HEADER_SIZE,
         }
     }
 
-    fn broadcast_id(self) -> u8 {
-        match self {
-            Proto::V1 => v1::BROADCAST_ID,
-            Proto::V2 => v2::BROADCAST_ID,
-        }
-    }
-
-    fn payload_size(self, header: &[u8]) -> Result<usize> {
+    pub(super) fn payload_size(self, header: &[u8]) -> core::result::Result<usize, PacketError> {
         match self {
             Proto::V1 => v1::payload_size(header),
             Proto::V2 => v2::payload_size(header),
         }
-        .map_err(communication_error)
     }
 
-    /// The parameters and error byte of the status packet `frame`, from `id`.
-    fn status(self, frame: &mut [u8], id: u8) -> Result<(Vec<u8>, u8)> {
+    /// The parameters and error field of the status packet `frame`, from `id`.
+    pub(super) fn status(
+        self,
+        frame: &mut [u8],
+        id: u8,
+    ) -> core::result::Result<(&[u8], StatusError), PacketError> {
         match self {
-            Proto::V1 => v1::parse_status(frame, id).map(|s| (s.params.to_vec(), s.code)),
-            Proto::V2 => v2::parse_status(frame, id).map(|s| (s.params.to_vec(), s.error)),
+            Proto::V1 => v1::parse_status(frame, id).map(|s| (s.params, s.code)),
+            Proto::V2 => v2::parse_status(frame, id).map(|s| (s.params, s.error)),
         }
-        .map_err(communication_error)
+        .map(|(params, error)| (params, StatusError::new(error)))
     }
+}
 
-    fn ping(self, id: u8) -> Result<Vec<u8>> {
-        match self {
-            Proto::V1 => packet(|b| v1::ping(b, id)),
-            Proto::V2 => packet(|b| v2::ping(b, id)),
-        }
-    }
-
-    fn reboot(self, id: u8) -> Result<Vec<u8>> {
-        match self {
-            Proto::V1 => packet(|b| v1::reboot(b, id)),
-            Proto::V2 => packet(|b| v2::reboot(b, id)),
-        }
-    }
-
-    fn read(self, id: u8, addr: u16, length: u8) -> Result<Vec<u8>> {
-        match self {
-            Proto::V1 => packet(|b| v1::read(b, id, addr, length)),
-            Proto::V2 => packet(|b| v2::read(b, id, addr, length.into())),
-        }
-    }
-
-    fn write(self, id: u8, addr: u16, data: &[u8]) -> Result<Vec<u8>> {
-        match self {
-            Proto::V1 => packet(|b| v1::write(b, id, addr, data)),
-            Proto::V2 => packet(|b| v2::write(b, id, addr, data)),
-        }
-    }
-
-    fn sync_read(self, ids: &[u8], addr: u16, length: u8) -> Result<Vec<u8>> {
-        match self {
-            Proto::V1 => packet(|b| v1::sync_read(b, ids, addr, length)),
-            Proto::V2 => packet(|b| v2::sync_read(b, ids, addr, length.into())),
-        }
-    }
-
-    fn sync_write(self, ids: &[u8], addr: u16, data: &[Vec<u8>]) -> Result<Vec<u8>> {
-        match self {
-            Proto::V1 => packet(|b| v1::sync_write(b, ids, addr, data)),
-            Proto::V2 => packet(|b| v2::sync_write(b, ids, addr, data)),
-        }
-    }
+/// `length` as protocol v1 carries it.
+fn short(length: u16) -> core::result::Result<u8, PacketError> {
+    u8::try_from(length).map_err(|_| PacketError::TooLong)
 }
 
 const MAX_FLUSH_RETRIES: usize = 3;
 const FLUSH_RETRY_DELAY: Duration = Duration::from_millis(5);
 
-/// Send `packet`, after dropping whatever is left of earlier exchanges.
+/// Send the packet in the first `n` bytes of `buf`, after dropping whatever is left of
+/// earlier exchanges.
 ///
 /// Leftovers mean an old, corrupted message: drop them and wait a little for the rest of
 /// it, a few times, then give up rather than mix it with the answer to come.
-async fn send(port: &mut impl AsyncTransport, packet: &[u8]) -> Result<()> {
-    let mut clean = false;
-    for _ in 0..MAX_FLUSH_RETRIES {
-        if port.discard_input().await? == 0 {
-            clean = true;
-            break;
+async fn send(port: &mut impl AsyncTransport, buf: &mut impl Buffer, n: usize) -> Result<()> {
+    let mut retries = MAX_FLUSH_RETRIES;
+    while port.discard_input().await? != 0 {
+        if retries == 0 {
+            return Err(ErrorKind::Busy.into());
         }
+        retries -= 1;
         port.delay(FLUSH_RETRY_DELAY).await;
     }
-    if !clean && port.discard_input().await? != 0 {
-        return Err(Box::new(CommunicationErrorKind::TimeoutError));
-    }
-    match port.write_all(packet).await {
-        Ok(()) => Ok(()),
-        Err(_) => Err(Box::new(CommunicationErrorKind::TimeoutError)),
-    }
+    port.write_all(&buf.at_least(n)?[..n])
+        .await
+        .map_err(|e| ErrorKind::Send(e).into())
 }
 
-/// One status packet off the wire from `id`: its parameters and error byte.
-async fn status(port: &mut impl AsyncTransport, proto: Proto, id: u8) -> Result<(Vec<u8>, u8)> {
-    let mut frame = vec![0u8; proto.header_size()];
-    port.read_exact(&mut frame).await?;
-    let payload = proto.payload_size(&frame)?;
-    frame.resize(proto.header_size() + payload, 0);
-    port.read_exact(&mut frame[proto.header_size()..]).await?;
-    proto.status(&mut frame, id)
-}
-
-/// Send `request` to `id` and read its answer.
-async fn exchange(
+/// One status packet off the wire from `id`: its parameters and error field.
+async fn status<'a>(
     port: &mut impl AsyncTransport,
+    buf: &'a mut impl Buffer,
     proto: Proto,
     id: u8,
-    request: &[u8],
-) -> Result<(Vec<u8>, u8)> {
-    send(port, request).await?;
-    status(port, proto, id).await
+) -> Result<(&'a [u8], StatusError)> {
+    let header = proto.header_size();
+    let bytes = &mut buf.at_least(header)?[..header];
+    port.read_exact(bytes).await?;
+    let end = header + proto.payload_size(bytes)?;
+    let frame = &mut buf.at_least(end)?[..end];
+    port.read_exact(&mut frame[header..]).await?;
+    Ok(proto.status(frame, id)?)
 }
 
-/// Send `request`, a read of `length` bytes, to `id` and read its answer, which must be
-/// that long.
-async fn read(
-    port: &mut impl AsyncTransport,
-    proto: Proto,
-    id: u8,
-    request: &[u8],
-    length: u8,
-) -> Result<(Vec<u8>, u8)> {
-    let (data, error) = exchange(port, proto, id, request).await?;
-    Ok((read_data(&data, error, length)?, error))
+/// `answer`, which must carry `length` bytes: see [`ResponseSize`](ErrorKind::ResponseSize).
+fn sized((data, status): (&[u8], StatusError), length: u16) -> Result<(&[u8], StatusError)> {
+    let expected = usize::from(length);
+    if data.len() != expected {
+        return Err(ErrorKind::ResponseSize {
+            expected,
+            got: data.len(),
+            status,
+        }
+        .into());
+    }
+    Ok((data, status))
 }
 
-/// Up to `len` bytes, fewer if the link times out first.
-async fn read_until_timeout(port: &mut impl AsyncTransport, len: usize) -> Result<Vec<u8>> {
-    let mut data = vec![0u8; len];
+/// Fill `data` unless the link times out first: how many bytes came.
+async fn read_until_timeout(port: &mut impl AsyncTransport, data: &mut [u8]) -> Result<usize> {
     let mut filled = 0;
-    while filled < len {
+    while filled < data.len() {
         match port.read(&mut data[filled..]).await {
             Ok(0) | Err(TransportError::TimedOut) => break,
             Ok(n) => filled += n,
-            Err(e) => return Err(Box::new(e)),
+            Err(e) => return Err(e.into()),
         }
     }
-    data.truncate(filled);
-    Ok(data)
+    Ok(filled)
 }
 
-/// The ids of the status packets in `bytes`. Anything that does not frame one (a stray
-/// byte, a packet cut short, a bad checksum) is skipped a byte at a time until the next
-/// header, so it costs that packet and not the ones after it.
-fn status_packet_ids(proto: Proto, bytes: &[u8]) -> Vec<u8> {
-    let header = proto.header_size();
-    let mut ids = Vec::new();
-    let mut start = 0;
-    while start + header <= bytes.len() {
-        let packet = proto
-            .payload_size(&bytes[start..start + header])
-            .ok()
-            .map(|payload| bytes.len().min(start + header + payload))
-            .map(|end| bytes[start..end].to_vec());
-        match packet {
-            Some(mut packet) => {
-                let id = packet[if proto == Proto::V1 { 2 } else { 4 }];
-                if proto.status(&mut packet, id).is_ok() {
-                    ids.push(id);
-                    start += packet.len();
-                } else {
-                    start += 1;
-                }
-            }
-            None => start += 1,
-        }
-    }
-    ids
+/// The exchanges of a handler over a link, each packet in `buf`.
+pub(crate) struct Exchange<'a, T, B> {
+    dph: &'a DynamixelProtocolHandler,
+    port: &'a mut T,
+    buf: &'a mut B,
 }
 
-impl DynamixelProtocolHandler {
-    fn proto(&self) -> Proto {
-        match self.protocol {
-            ProtocolKind::V1(_) => Proto::V1,
-            ProtocolKind::V2(..) => Proto::V2,
-        }
+impl<'a, T: AsyncTransport, B: Buffer> Exchange<'a, T, B> {
+    pub(crate) fn new(dph: &'a DynamixelProtocolHandler, port: &'a mut T, buf: &'a mut B) -> Self {
+        Exchange { dph, port, buf }
     }
 
     /// Leave the configured gap on the bus after a transaction, whether or not it
     /// succeeded: a transaction that timed out has used the bus just the same.
-    async fn post_delay(&self, port: &mut impl AsyncTransport) {
-        if let Some(delay) = self.post_delay {
-            port.delay(delay).await;
+    pub(super) async fn post_delay(&mut self) {
+        if let Some(delay) = self.dph.post_delay {
+            self.port.delay(delay).await;
         }
     }
 
-    pub(crate) async fn ping_async(&self, port: &mut impl AsyncTransport, id: u8) -> Result<bool> {
-        let proto = self.proto();
-        send(port, &proto.ping(id)?).await?;
-        Ok(status(port, proto, id).await.is_ok())
+    /// Send a ping, to one motor or to all.
+    pub(super) async fn send_ping(&mut self, id: u8) -> Result<()> {
+        let n = match self.dph.proto() {
+            Proto::V1 => encode(self.buf, |b| v1::ping(b, id)),
+            Proto::V2 => encode(self.buf, |b| v2::ping(b, id)),
+        }?;
+        send(self.port, self.buf, n).await
     }
 
-    pub(crate) async fn broadcast_ping_async(
-        &self,
-        port: &mut impl AsyncTransport,
-        window: Duration,
-    ) -> Result<Vec<u8>> {
-        let proto = self.proto();
-        let ids = async {
-            send(port, &proto.ping(proto.broadcast_id())?).await?;
-            let mut received = Vec::new();
-            port.listen(window, &mut received).await?;
-            Ok(status_packet_ids(proto, &received))
-        }
-        .await;
-        self.post_delay(port).await;
-        ids
+    pub(crate) async fn ping(&mut self, id: u8) -> Result<bool> {
+        self.send_ping(id).await?;
+        Ok(status(self.port, self.buf, self.dph.proto(), id)
+            .await
+            .is_ok())
     }
 
-    pub(crate) async fn reboot_async(
-        &self,
-        port: &mut impl AsyncTransport,
-        id: u8,
-    ) -> Result<bool> {
-        let proto = self.proto();
-        send(port, &proto.reboot(id)?).await?;
-        Ok(status(port, proto, id).await.is_ok())
+    pub(crate) async fn reboot(&mut self, id: u8) -> Result<bool> {
+        let proto = self.dph.proto();
+        let n = match proto {
+            Proto::V1 => encode(self.buf, |b| v1::reboot(b, id)),
+            Proto::V2 => encode(self.buf, |b| v2::reboot(b, id)),
+        }?;
+        send(self.port, self.buf, n).await?;
+        Ok(status(self.port, self.buf, proto, id).await.is_ok())
     }
 
-    pub(crate) async fn factory_reset_async(
-        &self,
-        port: &mut impl AsyncTransport,
+    pub(crate) async fn factory_reset(
+        &mut self,
         id: u8,
         conserve_id_only: bool,
         conserve_id_and_baudrate: bool,
     ) -> Result<StatusError> {
-        let request = match self.protocol {
-            ProtocolKind::V1(_) => {
-                if conserve_id_only || conserve_id_and_baudrate {
-                    return Err(Box::new(CommunicationErrorKind::Unsupported));
-                }
-                packet(|b| v1::factory_reset(b, id))?
+        let proto = self.dph.proto();
+        let n = match proto {
+            Proto::V1 if conserve_id_only || conserve_id_and_baudrate => {
+                return Err(ErrorKind::Unsupported.into())
             }
-            ProtocolKind::V2(..) => {
+            Proto::V1 => encode(self.buf, |b| v1::factory_reset(b, id)),
+            Proto::V2 => {
                 // See https://emanual.robotis.com/docs/en/dxl/protocol2/
                 let keep = match (conserve_id_only, conserve_id_and_baudrate) {
                     (false, false) => 0xFF,
                     (true, false) => 0x01,
                     (_, true) => 0x02,
                 };
-                packet(|b| v2::factory_reset(b, id, keep))?
+                encode(self.buf, |b| v2::factory_reset(b, id, keep))
             }
-        };
-        exchange(port, self.proto(), id, &request)
-            .await
-            .map(|(_, e)| StatusError::new(e))
+        }?;
+        send(self.port, self.buf, n).await?;
+        Ok(status(self.port, self.buf, proto, id).await?.1)
     }
 
-    /// Feetech's parameter reset: the factory reset instruction (0x06) of protocol v1,
-    /// which keeps the id on these servos.
-    #[cfg(feature = "std")]
-    pub(crate) async fn reset_feetech_parameters_async(
-        &self,
-        port: &mut impl AsyncTransport,
-        id: u8,
-    ) -> Result<StatusError> {
-        if self.proto() != Proto::V1 {
-            return Err(Box::new(CommunicationErrorKind::Unsupported));
+    pub(crate) async fn reset_turn_count(&mut self, id: u8) -> Result<StatusError> {
+        let proto = self.dph.proto();
+        let n = match proto {
+            Proto::V1 => encode(self.buf, |b| v1::reset_turn_count(b, id)),
+            Proto::V2 => encode(self.buf, |b| v2::clear_multi_turn(b, id)),
+        }?;
+        // On v2 the clear can take a while: wait longer, then put the timeout back.
+        let timeout = self.port.timeout();
+        let res = async {
+            if proto == Proto::V2 {
+                self.port.set_timeout(timeout.max(CLEAR_TIMEOUT))?;
+            }
+            send(self.port, self.buf, n).await?;
+            Ok(status(self.port, self.buf, proto, id).await?.1)
         }
-        let res = self.factory_reset_async(port, id, false, false).await;
-        self.post_delay(port).await;
+        .await;
+        if proto == Proto::V2 {
+            self.port.set_timeout(timeout)?;
+        }
+        self.post_delay().await;
         res
     }
 
-    pub(crate) async fn reset_turn_count_async(
-        &self,
-        port: &mut impl AsyncTransport,
-        id: u8,
-    ) -> Result<StatusError> {
-        let proto = self.proto();
-        let res = match proto {
-            Proto::V1 => {
-                let request = packet(|b| v1::reset_turn_count(b, id))?;
-                exchange(port, proto, id, &request).await
-            }
-            Proto::V2 => {
-                let request = packet(|b| v2::clear_multi_turn(b, id))?;
-                // The clear can take a while: wait longer, then put the timeout back.
-                let timeout = port.timeout();
-                let res = match port.set_timeout(timeout.max(CLEAR_TIMEOUT)) {
-                    Ok(()) => exchange(port, proto, id, &request).await,
-                    Err(e) => Err(e.into()),
-                };
-                port.set_timeout(timeout)?;
-                res
-            }
+    /// Send the `n` bytes of the buffer to motor `id` and read its answer.
+    async fn request(&mut self, proto: Proto, id: u8, n: usize) -> Result<(&[u8], StatusError)> {
+        let res = match send(self.port, self.buf, n).await {
+            Ok(()) => status(self.port, self.buf, proto, id).await,
+            Err(e) => Err(e),
         };
-        self.post_delay(port).await;
-        res.map(|(_, e)| StatusError::new(e))
+        // Not `post_delay`: `res` borrows the buffer.
+        if let Some(delay) = self.dph.post_delay {
+            self.port.delay(delay).await;
+        }
+        res
     }
 
-    pub(crate) async fn read_with_error_async(
-        &self,
-        port: &mut impl AsyncTransport,
+    /// The `length` bytes at `addr` of motor `id`, and its error field.
+    pub(crate) async fn read(
+        &mut self,
         id: u8,
         addr: u16,
-        length: u8,
-    ) -> Result<(Vec<u8>, StatusError)> {
-        let proto = self.proto();
-        let request = proto.read(id, addr, length)?;
-        let res = read(port, proto, id, &request, length).await;
-        self.post_delay(port).await;
-        res.map(|(values, e)| (values, StatusError::new(e)))
+        length: u16,
+    ) -> Result<(&[u8], StatusError)> {
+        let proto = self.dph.proto();
+        let n = match proto {
+            Proto::V1 => encode(self.buf, |b| v1::read(b, id, addr, short(length)?)),
+            Proto::V2 => encode(self.buf, |b| v2::read(b, id, addr, length)),
+        }?;
+        sized(self.request(proto, id, n).await?, length)
     }
 
-    pub(crate) async fn write_with_error_async(
-        &self,
-        port: &mut impl AsyncTransport,
+    /// Write `data` at `addr` of motor `id`: the parameters of its status packet (Feetech
+    /// feedback), and its error field.
+    pub(crate) async fn write(
+        &mut self,
         id: u8,
         addr: u16,
         data: &[u8],
-    ) -> Result<StatusError> {
-        let proto = self.proto();
-        let request = proto.write(id, addr, data)?;
-        let res = exchange(port, proto, id, &request).await;
-        self.post_delay(port).await;
-        res.map(|(_, e)| StatusError::new(e))
+    ) -> Result<(&[u8], StatusError)> {
+        let proto = self.dph.proto();
+        let n = match proto {
+            Proto::V1 => encode(self.buf, |b| v1::write(b, id, addr, data)),
+            Proto::V2 => encode(self.buf, |b| v2::write(b, id, addr, data)),
+        }?;
+        self.request(proto, id, n).await
     }
 
-    pub(crate) async fn write_fb_async(
-        &self,
-        port: &mut impl AsyncTransport,
-        id: u8,
-        addr: u16,
-        data: &[u8],
-    ) -> Result<Vec<u8>> {
-        if self.proto() == Proto::V2 {
-            return Err(Box::new(CommunicationErrorKind::Unsupported));
-        }
-        let request = Proto::V1.write(id, addr, data)?;
-        let res = exchange(port, Proto::V1, id, &request).await;
-        self.post_delay(port).await;
-        res.map(|(values, _)| values)
+    /// Write one item of `data` at `addr` of each of `ids`, in one instruction.
+    pub(crate) async fn sync_write<I>(&mut self, ids: &[u8], addr: u16, data: I) -> Result<()>
+    where
+        I: IntoIterator<Item: AsRef<[u8]>> + Clone,
+    {
+        let n = match self.dph.proto() {
+            Proto::V1 => encode(self.buf, |b| v1::sync_write(b, ids, addr, data.clone())),
+            Proto::V2 => encode(self.buf, |b| v2::sync_write(b, ids, addr, data.clone())),
+        }?;
+        let res = send(self.port, self.buf, n).await;
+        self.post_delay().await;
+        res
     }
 
-    pub(crate) async fn sync_read_with_error_async(
-        &self,
-        port: &mut impl AsyncTransport,
+    /// The `length` bytes at `addr` of each of `ids`, given to `each` in that order with
+    /// the motor's index and error field. A fast sync read when the handler says so. A
+    /// failure names its motor.
+    pub(crate) async fn sync_read(
+        &mut self,
         ids: &[u8],
         addr: u16,
-        length: u8,
-    ) -> Result<Vec<(Vec<u8>, StatusError)>> {
-        let res = match self.protocol {
-            ProtocolKind::V2(_, true) => fast_sync_read(port, ids, addr, length).await,
-            _ => sync_read(port, self.proto(), ids, addr, length).await,
-        };
-        self.post_delay(port).await;
-        Ok(res?
-            .into_iter()
-            .map(|(values, e)| (values, StatusError::new(e)))
-            .collect())
-    }
-
-    pub(crate) async fn fast_sync_read_async(
-        &self,
-        port: &mut impl AsyncTransport,
-        ids: &[u8],
-        addr: u16,
-        length: u8,
-    ) -> Result<Vec<Vec<u8>>> {
-        // The v1 arm never reaches the bus, so it has no gap to leave.
-        if self.proto() == Proto::V1 {
-            return Err(Box::new(CommunicationErrorKind::Unsupported));
-        }
-        let res = fast_sync_read(port, ids, addr, length).await;
-        self.post_delay(port).await;
-        Ok(res?.into_iter().map(|(values, _)| values).collect())
-    }
-
-    pub(crate) async fn sync_write_async(
-        &self,
-        port: &mut impl AsyncTransport,
-        ids: &[u8],
-        addr: u16,
-        data: &[Vec<u8>],
+        length: u16,
+        each: impl FnMut(usize, &[u8], StatusError),
     ) -> Result<()> {
-        let request = self.proto().sync_write(ids, addr, data)?;
-        let res = send(port, &request).await;
-        self.post_delay(port).await;
+        if self.dph.fast_sync_read_enabled() {
+            return self.fast_sync_read(ids, addr, length, each).await;
+        }
+        let res = self.plain_sync_read(ids, addr, length, each).await;
+        self.post_delay().await;
         res
     }
+
+    /// One status packet per motor.
+    async fn plain_sync_read(
+        &mut self,
+        ids: &[u8],
+        addr: u16,
+        length: u16,
+        mut each: impl FnMut(usize, &[u8], StatusError),
+    ) -> Result<()> {
+        let proto = self.dph.proto();
+        let n = match proto {
+            Proto::V1 => encode(self.buf, |b| v1::sync_read(b, ids, addr, short(length)?)),
+            Proto::V2 => encode(self.buf, |b| v2::sync_read(b, ids, addr, length)),
+        }?;
+        send(self.port, self.buf, n).await?;
+        for (i, &id) in ids.iter().enumerate() {
+            let (data, error) = status(self.port, self.buf, proto, id)
+                .await
+                .and_then(|answer| sized(answer, length))
+                .map_err(|e| e.at(id))?;
+            each(i, data, error);
+        }
+        Ok(())
+    }
+
+    /// One status packet for all the motors (protocol v2, instruction 0x8A).
+    pub(crate) async fn fast_sync_read(
+        &mut self,
+        ids: &[u8],
+        addr: u16,
+        length: u16,
+        each: impl FnMut(usize, &[u8], StatusError),
+    ) -> Result<()> {
+        // Protocol v1 never reaches the bus, so it has no gap to leave.
+        if self.dph.proto() == Proto::V1 {
+            return Err(ErrorKind::Unsupported.into());
+        }
+        let res = self.one_packet_sync_read(ids, addr, length, each).await;
+        self.post_delay().await;
+        res
+    }
+
+    /// A short packet is not an error here but what says which motor did not answer: the
+    /// parser finds where it stops.
+    async fn one_packet_sync_read(
+        &mut self,
+        ids: &[u8],
+        addr: u16,
+        length: u16,
+        mut each: impl FnMut(usize, &[u8], StatusError),
+    ) -> Result<()> {
+        let n = encode(self.buf, |b| v2::fast_sync_read(b, ids, addr, length))?;
+        send(self.port, self.buf, n).await?;
+        let header = &mut self.buf.at_least(v2::HEADER_SIZE)?[..v2::HEADER_SIZE];
+        let mut got = read_until_timeout(self.port, header).await?;
+        if got == v2::HEADER_SIZE {
+            if let Ok(payload) = v2::payload_size(header) {
+                let end = got + payload;
+                let frame = &mut self.buf.at_least(end)?[got..end];
+                got += read_until_timeout(self.port, frame).await?;
+            }
+        }
+        v2::parse_fast_sync_status(
+            &self.buf.at_least(got)?[..got],
+            ids,
+            length,
+            |i, error, data| each(i, data, StatusError::new(error)),
+        )
+        .map_err(|e| Error {
+            id: e.index.and_then(|i| ids.get(i).copied()),
+            kind: ErrorKind::Packet(e.error),
+        })
+    }
 }
 
-/// One status packet per motor, in the order of `ids`; a failure names its motor.
-async fn sync_read(
-    port: &mut impl AsyncTransport,
-    proto: Proto,
-    ids: &[u8],
-    addr: u16,
-    length: u8,
-) -> Result<Vec<(Vec<u8>, u8)>> {
-    send(port, &proto.sync_read(ids, addr, length)?).await?;
-    let mut result = Vec::with_capacity(ids.len());
-    for &id in ids {
-        let answer = status(port, proto, id)
+/// What the controllers without a heap call: registers as arrays of `S` bytes.
+impl<T: AsyncTransport, B: Buffer> Exchange<'_, T, B> {
+    pub(crate) async fn read_into(
+        &mut self,
+        id: u8,
+        addr: u16,
+        data: &mut [u8],
+    ) -> Result<StatusError> {
+        let length = u16::try_from(data.len()).map_err(|_| PacketError::TooLong)?;
+        let (bytes, status) = self.read(id, addr, length).await?;
+        data.copy_from_slice(bytes);
+        Ok(status)
+    }
+
+    pub(crate) async fn read_array<const S: usize>(
+        &mut self,
+        id: u8,
+        addr: u16,
+    ) -> Result<[u8; S]> {
+        let mut data = [0; S];
+        self.read_into(id, addr, &mut data).await?;
+        Ok(data)
+    }
+
+    pub(crate) async fn sync_read_array<V, const S: usize, const K: usize>(
+        &mut self,
+        ids: &[u8; K],
+        addr: u16,
+        from_bytes: impl Fn([u8; S]) -> V,
+    ) -> Result<[V; K]> {
+        let mut raw = [[0; S]; K];
+        self.sync_read(ids, addr, S as u16, |i, bytes, _| {
+            raw[i].copy_from_slice(bytes)
+        })
+        .await?;
+        Ok(raw.map(from_bytes))
+    }
+
+    /// `values` is not whole after an error.
+    pub(crate) async fn sync_read_into<V, const S: usize>(
+        &mut self,
+        ids: &[u8],
+        addr: u16,
+        values: &mut [V],
+        from_bytes: impl Fn([u8; S]) -> V,
+    ) -> Result<()> {
+        paired(ids.len(), values.len())?;
+        self.sync_read(ids, addr, S as u16, |i, bytes, _| {
+            let mut data = [0; S];
+            data.copy_from_slice(bytes);
+            values[i] = from_bytes(data)
+        })
+        .await
+    }
+
+    pub(crate) async fn sync_write_values<V, const S: usize>(
+        &mut self,
+        ids: &[u8],
+        addr: u16,
+        values: &[V],
+        to_bytes: impl Fn(&V) -> [u8; S] + Copy,
+    ) -> Result<()> {
+        paired(ids.len(), values.len())?;
+        self.sync_write(ids, addr, values.iter().map(to_bytes))
             .await
-            .and_then(|(data, error)| Ok((read_data(&data, error, length)?, error)))
-            .map_err(|cause| SyncReadError::boxed(id, cause))?;
-        result.push(answer);
     }
-    Ok(result)
 }
 
-/// One status packet for all the motors (protocol v2, instruction 0x8A). A short packet is
-/// not an error here but what says which motor did not answer: the parser finds where it
-/// stops.
-async fn fast_sync_read(
-    port: &mut impl AsyncTransport,
-    ids: &[u8],
-    addr: u16,
-    length: u8,
-) -> Result<Vec<(Vec<u8>, u8)>> {
-    send(
-        port,
-        &packet(|b| v2::fast_sync_read(b, ids, addr, length.into()))?,
-    )
-    .await?;
-    let mut data = read_until_timeout(port, v2::HEADER_SIZE).await?;
-    if data.len() == v2::HEADER_SIZE {
-        if let Ok(payload) = v2::payload_size(&data) {
-            data.extend(read_until_timeout(port, payload).await?);
+fn paired(ids: usize, values: usize) -> Result<()> {
+    if ids != values {
+        return Err(ErrorKind::ValueCount { ids, values }.into());
+    }
+    Ok(())
+}
+
+impl DynamixelProtocolHandler {
+    pub(super) fn proto(&self) -> Proto {
+        match self.protocol {
+            ProtocolKind::V1(_) => Proto::V1,
+            ProtocolKind::V2(..) => Proto::V2,
         }
     }
-    let mut values = Vec::with_capacity(ids.len());
-    v2::parse_fast_sync_status(&data, ids, length.into(), |_, error, bytes| {
-        values.push((bytes.to_vec(), error))
-    })
-    .map_err(|e| {
-        let cause = communication_error(e.error);
-        match e.index.and_then(|i| ids.get(i)) {
-            Some(&id) => SyncReadError::boxed(id, cause),
-            None => cause,
-        }
-    })?;
-    Ok(values)
 }

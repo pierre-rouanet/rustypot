@@ -88,6 +88,7 @@ impl<L: AsyncTransport, P: OutputPin> AsyncTransport for HalfDuplex<L, P> {
         self.link.set_timeout(timeout)
     }
 
+    #[cfg(feature = "alloc")]
     async fn listen(
         &mut self,
         window: Duration,

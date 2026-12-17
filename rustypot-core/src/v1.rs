@@ -147,18 +147,23 @@ pub fn sync_write<D: AsRef<[u8]>>(
     buf: &mut [u8],
     ids: &[u8],
     addr: u16,
-    data: &[D],
+    data: impl IntoIterator<Item = D>,
 ) -> Result<usize, Error> {
-    let length = data.first().map_or(0, |d| d.as_ref().len());
-    if ids.len() != data.len() || data.iter().any(|d| d.as_ref().len() != length) {
-        return Err(Error::Parsing);
-    }
+    let mut data = data.into_iter().peekable();
+    let length = data.peek().map_or(0, |d| d.as_ref().len());
     let mut w = Writer::new(buf, BROADCAST_ID, instruction::SYNC_WRITE)?;
     w.push(address(addr)?)?;
     w.push(u8::try_from(length).map_err(|_| Error::TooLong)?)?;
-    for (&id, d) in ids.iter().zip(data) {
+    for &id in ids {
+        let d = data.next().ok_or(Error::Parsing)?;
+        if d.as_ref().len() != length {
+            return Err(Error::Parsing);
+        }
         w.push(id)?;
         w.extend(d.as_ref())?;
+    }
+    if data.next().is_some() {
+        return Err(Error::Parsing);
     }
     w.finish()
 }

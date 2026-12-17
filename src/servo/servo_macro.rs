@@ -296,6 +296,7 @@ macro_rules! generate_servo {
 
         paste::paste! {
             /// This servo's definition as a value, see [`ServoDefinition`](crate::servo::ServoDefinition).
+            #[cfg(feature = "alloc")]
             pub const DEFINITION: $crate::servo::ServoDefinition = $crate::servo::ServoDefinition {
                 name: stringify!($servo_name),
                 protocol: $crate::protocol_version!($protocol),
@@ -321,7 +322,6 @@ macro_rules! generate_servo {
             $crate::generate_reg_access!($servo_name, $reg_name, $reg_access, $reg_addr, $reg_type, $conv);
         )*
 
-        #[cfg(feature = "async")]
         $crate::generate_servo_async!(
             $servo_name, $protocol,
             $(($reg_name, $reg_access, $reg_addr, $reg_type, $conv)),+

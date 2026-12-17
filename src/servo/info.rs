@@ -9,8 +9,10 @@
 
 #[allow(unused_imports)]
 use crate::prelude::*;
+#[cfg(feature = "alloc")]
 use core::fmt;
 
+#[cfg(feature = "alloc")]
 use crate::servo::RegisterInfo;
 
 /// Byte order of multi-byte registers on the wire.
@@ -35,6 +37,7 @@ impl WordOrder {
     /// Little-endian is the plain byte string. A big-endian servo swaps the two bytes of
     /// each 16-bit word and keeps the low word first, so a 4-byte value is mixed-endian:
     /// `0x12345678` goes out as `56 78 12 34`.
+    #[cfg(feature = "alloc")]
     pub fn to_bytes(self, raw: u64, size: usize) -> Vec<u8> {
         let mut bytes = raw.to_le_bytes()[..size].to_vec();
         if self == WordOrder::Big {
@@ -135,6 +138,7 @@ impl Encoding {
 
 /// Why a register could not be read or written by name. Each of these is found before
 /// anything reaches the bus, and trying again cannot help.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterError {
     /// The servo definition has no register of that name.
@@ -166,6 +170,7 @@ pub enum RegisterError {
     TurnCountReset(&'static str),
 }
 
+#[cfg(feature = "alloc")]
 impl fmt::Display for RegisterError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -206,8 +211,10 @@ impl fmt::Display for RegisterError {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::error::Error for RegisterError {}
 
+#[cfg(feature = "alloc")]
 impl RegisterInfo {
     /// The bytes that write `value` to this register, in the servo's `order`.
     pub fn encode(&self, order: WordOrder, value: i64) -> Result<Vec<u8>, RegisterError> {

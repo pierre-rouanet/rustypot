@@ -42,10 +42,14 @@ jobs:
 
     - name: Build rustypot-core
       run: cargo build -p rustypot-core --target thumbv6m-none-eabi
-    - name: Build without std
+    - name: Build without std nor a heap
       run: cargo build --lib --no-default-features --target thumbv6m-none-eabi
-    - name: Build without std, with the async API
+    - name: Build without std, with a heap
+      run: cargo build --lib --no-default-features --features alloc --target thumbv6m-none-eabi
+    - name: Build without a heap, with the embassy links
       run: cargo build --lib --no-default-features --features async --target thumbv6m-none-eabi
+    - name: Build without std, with a heap and the embassy links
+      run: cargo build --lib --no-default-features --features alloc,async --target thumbv6m-none-eabi
     - name: Build the RP2040 example
       working-directory: examples/embassy-rp2040
       run: cargo build --release
