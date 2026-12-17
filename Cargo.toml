@@ -22,10 +22,13 @@ crate-type = ["lib", "cdylib"]
 [features]
 default = ["std"]
 # The blocking API: serial ports, the per-servo controllers, `Bus`, scanning. Without it
-# the crate is `no_std` (it still needs `alloc`).
-std = ["dep:serialport", "dep:clap"]
-# The async API (`rustypot::asynch` and each servo's `asynch` module). Works without
-# `std`, e.g. on embassy.
+# the crate is `no_std`.
+std = ["alloc", "dep:serialport", "dep:clap"]
+# Everything that needs a heap. Without it, what is left is `rustypot::noalloc` and each
+# servo's `noalloc` module.
+alloc = []
+# The async links, and with `alloc` the async API (`rustypot::asynch` and each servo's
+# `asynch` module). Works without `std`, e.g. on embassy.
 async = ["dep:embedded-io-async", "dep:embedded-hal", "dep:embedded-hal-async", "dep:embassy-futures"]
 python = ["std", "dep:pyo3", "dep:pyo3-log", "dep:pyo3-stub-gen", "dep:env_logger"]
 

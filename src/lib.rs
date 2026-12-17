@@ -7,7 +7,8 @@
 //! * Support for sync read and sync write operations, plus fast sync read (protocol v2)
 //! * Easy support for new type of motors (register definition through macros)
 //! * Pure Rust
-//! * `no_std` (with `alloc`) when the default `std` feature is off, with an async API
+//! * `no_std` when the default `std` feature is off, without a heap when `alloc` is off
+//!   too (see [`noalloc`]), with an async API
 //!   (feature `async`) that runs on embassy
 //!
 //! ## APIs
@@ -72,6 +73,7 @@
     allow(unused_imports, dead_code)
 )]
 
+#[cfg(feature = "alloc")]
 extern crate alloc;
 
 /// What `std`'s prelude brings and `core`'s does not, for the modules that build without
@@ -79,6 +81,7 @@ extern crate alloc;
 /// invokes `generate_servo!` imports it.
 #[allow(unused_imports)]
 pub(crate) mod prelude {
+    #[cfg(feature = "alloc")]
     pub(crate) use alloc::{
         borrow::ToOwned,
         boxed::Box,
@@ -99,8 +102,11 @@ pub mod servo;
 
 #[cfg(feature = "async")]
 pub mod asynch;
+#[cfg(feature = "alloc")]
 mod dynamixel_protocol;
 mod link;
+pub mod noalloc;
+mod status;
 #[cfg(feature = "std")]
 pub mod transport;
 #[cfg(feature = "std")]
@@ -109,11 +115,15 @@ pub use transport::Transport;
 mod fake_port;
 #[cfg(feature = "std")]
 pub use dynamixel_protocol::DynamixelProtocolHandler;
+#[cfg(feature = "alloc")]
 pub use dynamixel_protocol::{
-    CommunicationErrorKind, DynamixelErrorV1, ResponseSizeError, StatusError, StatusPacketError,
-    SyncReadError, CLEAR_TIMEOUT,
+    CommunicationErrorKind, DynamixelErrorV1, ResponseSizeError, StatusPacketError, SyncReadError,
+    CLEAR_TIMEOUT,
 };
 
+pub use status::StatusError;
+
+#[cfg(feature = "alloc")]
 type Result<T> = core::result::Result<T, alloc::boxed::Box<dyn core::error::Error>>;
 
 #[cfg(feature = "python")]

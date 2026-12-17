@@ -9,8 +9,10 @@
 
 #[allow(unused_imports)]
 use crate::prelude::*;
+#[cfg(feature = "alloc")]
 use core::fmt;
 
+#[cfg(feature = "alloc")]
 use crate::servo::RegisterInfo;
 
 /// Byte order of multi-byte registers on the wire.
@@ -35,6 +37,7 @@ impl WordOrder {
     /// Little-endian is the plain byte string. A big-endian servo swaps the two bytes of
     /// each 16-bit word and keeps the low word first, so a 4-byte value is mixed-endian:
     /// `0x12345678` goes out as `56 78 12 34`.
+    #[cfg(feature = "alloc")]
     pub fn to_bytes(self, raw: u64, size: usize) -> Vec<u8> {
         let mut bytes = raw.to_le_bytes()[..size].to_vec();
         if self == WordOrder::Big {
@@ -135,6 +138,7 @@ impl Encoding {
 
 /// Why a register could not be read or written by name. Each of these is found before
 /// anything reaches the bus, and trying again cannot help.
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterError {
     /// The servo definition has no register of that name.
@@ -166,6 +170,7 @@ pub enum RegisterError {
     TurnCountReset(&'static str),
 }
 
+#[cfg(feature = "alloc")]
 impl fmt::Display for RegisterError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -206,8 +211,10 @@ impl fmt::Display for RegisterError {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::error::Error for RegisterError {}
 
+#[cfg(feature = "alloc")]
 impl RegisterInfo {
     /// The bytes that write `value` to this register, in the servo's `order`.
     pub fn encode(&self, order: WordOrder, value: i64) -> Result<Vec<u8>, RegisterError> {
@@ -302,6 +309,7 @@ macro_rules! register_types {
 register_types!(Encoding::TwosComplement => i8, i16, i32, i64);
 register_types!(Encoding::Unsigned => u8, u16, u32, u64, f32, f64, bool);
 
+#[cfg(feature = "alloc")]
 // The Orbita definitions read and write whole structs; a sign is not a property of those.
 macro_rules! unsigned_generic_register_types {
     ($($t:ty),+ $(,)?) => {
@@ -311,14 +319,17 @@ macro_rules! unsigned_generic_register_types {
     };
 }
 
+#[cfg(feature = "alloc")]
 use crate::servo::orbita::{orbita2d_foc, orbita2d_poulpe, orbita3d_foc, orbita3d_poulpe};
 
+#[cfg(feature = "alloc")]
 register_types!(Encoding::Unsigned =>
     orbita2d_foc::MotorPositionSpeedLoad, orbita2d_foc::Pid,
     orbita2d_poulpe::MotorPositionSpeedLoad, orbita2d_poulpe::Pid,
     orbita3d_foc::DiskPositionSpeedLoad, orbita3d_foc::Pid,
     orbita3d_poulpe::MotorPositionSpeedLoad, orbita3d_poulpe::Pid,
 );
+#[cfg(feature = "alloc")]
 unsigned_generic_register_types!(
     orbita2d_foc::MotorValue<T>,
     orbita2d_foc::Vec3d<T>,

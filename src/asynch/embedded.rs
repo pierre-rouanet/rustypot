@@ -92,6 +92,7 @@ where
 
     /// Everything that arrives until `window` closes, exactly: the read loop races the
     /// delay. Bytes already read when the window closes are kept.
+    #[cfg(feature = "alloc")]
     async fn listen(
         &mut self,
         window: Duration,

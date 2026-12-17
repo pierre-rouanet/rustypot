@@ -10,7 +10,7 @@ description = "Drive Dynamixel servos from a Raspberry Pi Pico with rustypot's a
 [workspace]
 
 [dependencies]
-rustypot = { path = "../..", default-features = false, features = ["async"] }
+rustypot = { path = "../..", default-features = false, features = ["alloc", "async"] }
 
 embassy-rp = { version = "0.10", features = ["defmt", "rp2040", "time-driver", "critical-section-impl"] }
 embassy-executor = { version = "0.10", features = ["defmt", "platform-cortex-m", "executor-thread"] }

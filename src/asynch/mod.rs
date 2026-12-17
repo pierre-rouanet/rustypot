@@ -21,6 +21,7 @@
 //! # Ok(()) }
 //! ```
 
+#[cfg(feature = "alloc")]
 pub mod definition;
 mod embedded;
 mod half_duplex;
@@ -29,13 +30,18 @@ pub use crate::link::{AsyncTransport, TransportError};
 pub use embedded::EmbeddedIoTransport;
 pub use half_duplex::HalfDuplex;
 
+#[cfg(feature = "alloc")]
 use core::time::Duration;
 
+#[cfg(feature = "alloc")]
 use crate::dynamixel_protocol;
+#[cfg(feature = "alloc")]
 #[allow(unused_imports)]
 use crate::prelude::*;
+#[cfg(feature = "alloc")]
 use crate::{Result, StatusError};
 
+#[cfg(feature = "alloc")]
 /// Raw Dynamixel communication (protocol v1 or v2), over an [`AsyncTransport`].
 ///
 /// The async counterpart of [`crate::DynamixelProtocolHandler`]: the same settings,
@@ -43,6 +49,7 @@ use crate::{Result, StatusError};
 #[derive(Debug, Clone)]
 pub struct DynamixelProtocolHandler(pub(crate) dynamixel_protocol::DynamixelProtocolHandler);
 
+#[cfg(feature = "alloc")]
 impl DynamixelProtocolHandler {
     /// A protocol v1 handler.
     pub fn v1() -> Self {

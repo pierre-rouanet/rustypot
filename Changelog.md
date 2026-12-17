@@ -91,6 +91,15 @@
   position mode the valid range is 0 to 4095 and the servo refuses that write with a data
   limit error, so callers working near ±π in that mode should stay within range.
 
+- `noalloc`: the motor controllers without a heap, e.g.
+  `xl330::noalloc::Xl330Controller` (blocking) and `xl330::noalloc::asynch::Xl330Controller`.
+  The method names are those of the controllers that allocate; `Vec<T>` becomes `[T; N]`,
+  boxed errors become the `noalloc::Error` enum, and `sync_read_*_into` takes a slice of any
+  length. Not for the Orbitas. No scanning, access by name or `Bus`.
+- New `alloc` feature, implied by `std`, for everything that needs a heap. Without it the
+  crate does not link `alloc`. The async API needs `alloc` and `async`; `async` alone has
+  the links (`EmbeddedIoTransport`, `HalfDuplex`) for the `noalloc` controllers.
+
 ## Version 1.16.0
 
 - Add the STS3215 `async_write_flag` register (address 64, read-only), filling the gap

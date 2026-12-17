@@ -1,18 +1,23 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 pub mod conversion;
+#[cfg(feature = "alloc")]
 pub mod definition;
 pub mod info;
 
-#[cfg(feature = "async")]
+#[cfg(all(feature = "async", feature = "alloc"))]
 pub(crate) mod async_macro;
 pub mod dynamixel;
 pub mod feetech;
+#[cfg(feature = "alloc")]
 pub mod orbita;
 pub(crate) mod servo_macro;
 
+#[cfg(feature = "alloc")]
 pub use definition::ServoDefinition;
-pub use info::{encoding_for, Encoding, RegisterError, RegisterType, ServoInfo, WordOrder};
+#[cfg(feature = "alloc")]
+pub use info::RegisterError;
+pub use info::{encoding_for, Encoding, RegisterType, ServoInfo, WordOrder};
 
 /// The read timeout of an ID sweep at `baudrate`.
 ///
@@ -128,6 +133,7 @@ pub enum RegisterAccess {
     ReadWrite,
 }
 
+#[cfg(feature = "alloc")]
 crate::register_servo!(
     servo: (dynamixel, AX,
         (AX12, 12), // All AX12, except the W are equivalent.

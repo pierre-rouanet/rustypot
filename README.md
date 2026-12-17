@@ -19,7 +19,7 @@ Rustypot is a communication library for Dynamixel/Feetech motors. It is notably 
 * Support for sync read and sync write operations, plus fast sync read (protocol v2, instruction 0x8A) to read a whole bus in a single status packet
 * Easy support for new type of motors (register definition through macros). Currently support for dynamixel XL320, XL330, XL430, XM430, MX*, AX*, Orbita 2D & 3D.
 * Pure Rust plus python bindings (using [pyo3](https://pyo3.rs/)).
-* Runs on microcontrollers: `no_std` (with `alloc`) and an async API that works with [embassy](https://embassy.dev) (see [below](#on-a-microcontroller-async-no_std)).
+* Runs on microcontrollers: `no_std`, with or without a heap, and an async API that works with [embassy](https://embassy.dev) (see [below](#on-a-microcontroller-async-no_std)).
 
 To add new servo, please refer to the [Servo documentation](./src/servo/README.md).
 
@@ -83,7 +83,7 @@ fn main() {
 Turn off the default `std` feature and turn on `async`:
 
 ```toml
-rustypot = { version = "1", default-features = false, features = ["async"] }
+rustypot = { version = "1", default-features = false, features = ["alloc", "async"] }
 ```
 
 The crate then needs only `core` and `alloc` (so a global allocator). `rustypot::asynch` holds the async protocol handler, and each servo module an `asynch` module with one `async fn` per register and a controller. They run over any `rustypot::asynch::AsyncTransport`; `EmbeddedIoTransport` provides one over any `embedded-io-async` serial port and `embedded-hal-async` delay, such as an embassy UART:
@@ -101,7 +101,19 @@ let positions = motors.sync_read_present_position(&[1, 2]).await?;
 
 [`examples/embassy-rp2040`](./examples/embassy-rp2040) is a complete program for a Raspberry Pi Pico. `HalfDuplex` drives the direction pin of a half-duplex buffer. Everything but `Bus` is available in async.
 
-### Without a heap, or as a device: `rustypot-core`
+### Without a heap
+
+Leave `alloc` out (add `async` for the embassy links) and no allocator is needed. Each servo has a `noalloc` controller, blocking or async (`noalloc::asynch`), with the same method names and arrays instead of `Vec`s:
+
+```rust
+use rustypot::servo::dynamixel::xl330::noalloc::Xl330Controller;
+
+let mut motors = Xl330Controller::new(link);
+let [a, b] = motors.sync_read_present_position(&[1, 2])?;
+motors.sync_write_goal_position(&[1, 2], &[a + 0.1, b - 0.1])?;
+```
+
+### The packets alone, or as a device: `rustypot-core`
 
 Every packet rustypot sends or reads goes through [`rustypot-core`](./rustypot-core), a separate crate with no heap, no IO and no dependencies. Use it directly on a microcontroller too small for an allocator, or to put a device of your own on a Dynamixel bus: its `device` module answers a Protocol 2.0 controller (Ping, Read, Write, Sync Write, Sync Read, Fast Sync Read...) from a control table, in about 3 KB of flash.
 
